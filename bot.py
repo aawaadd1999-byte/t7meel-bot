@@ -48,6 +48,7 @@ MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "2"))
 HELPER_SECRET = os.environ.get("HELPER_SECRET", "").strip()
 HELPER = {"ts": 0.0}
 JOBS_YT = []
+INFLIGHT = {}
 JOB_SEQ = {"n": 0}
 
 os.makedirs(WORK, exist_ok=True)
@@ -549,6 +550,7 @@ class Health(BaseHTTPRequestHandler):
                                      "mode": body.get("mode", "video")})
             print("enqueued:", jid, body.get("url"), flush=True)
         else:
+            INFLIGHT.pop(body.get("id"), None)
             print("helper done:", body.get("id"), "ok=", body.get("ok"),
                   (body.get("error") or "")[:120], flush=True)
         self.send_response(200)
@@ -565,6 +567,9 @@ class Health(BaseHTTPRequestHandler):
                 return
             HELPER["ts"] = time.time()
             job = JOBS_YT.pop(0) if JOBS_YT else {}
+            if job:
+                job["tries"] = job.get("tries", 0)
+                INFLIGHT[job["id"]] = job
             body = json.dumps(job, ensure_ascii=False).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -589,12 +594,29 @@ def serve_health():
 
 
 # ---------------------------------------------------------------- main
+def requeue_sweeper():
+    """Put a job back if the helper took it and never reported back (once)."""
+    while True:
+        time.sleep(120)
+        now = time.time()
+        for jid, job in list(INFLIGHT.items()):
+            if now - job.get("ts", now) > 600:
+                INFLIGHT.pop(jid, None)
+                if job.get("tries", 0) < 1:
+                    job["tries"] = job.get("tries", 0) + 1
+                    JOBS_YT.append(job)
+                    print("requeued:", jid, flush=True)
+                else:
+                    print("dropped after retry:", jid, flush=True)
+
+
 def main():
     me = api("getMe")
     print("bot:", me.get("result", {}).get("username"), flush=True)
     threading.Thread(target=serve_health, daemon=True).start()
     for _ in range(MAX_CONCURRENT):
         threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=requeue_sweeper, daemon=True).start()
     threading.Thread(target=self_test, daemon=True).start()
 
     offset = 0
