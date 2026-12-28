@@ -174,7 +174,111 @@ VIDEO_SELECTOR = (
 SMALL_VIDEO_SELECTOR = "bv*[height<=360]+ba/b[height<=360]/worst"
 
 
+
+# ---------------------------------------------------------------- clipto (free public API)
+CLIPTO_API = "https://www.clipto.com/api/youtube"
+
+
+def _clipto_media(url):
+    r = requests.post(CLIPTO_API, json={"url": url},
+                      headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json",
+                               "Content-Type": "application/json"}, timeout=45)
+    d = r.json()
+    if not d.get("success"):
+        return None, d.get("error") or "clipto failed"
+    return d, ""
+
+
+def _fetch(url, dst, progress_cb=None, expected=None):
+    with requests.get(url, stream=True, timeout=120,
+                      headers={"User-Agent": "Mozilla/5.0"}) as r:
+        r.raise_for_status()
+        total = int(r.headers.get("Content-Length") or expected or 0)
+        done = 0
+        with open(dst, "wb") as fh:
+            for chunk in r.iter_content(262144):
+                if not chunk:
+                    continue
+                fh.write(chunk)
+                done += len(chunk)
+                if progress_cb and total:
+                    progress_cb(min(99.0, done * 100.0 / total))
+    return os.path.getsize(dst)
+
+
+def youtube_via_clipto(url, mode, progress_cb=None):
+    """Download YouTube without yt-dlp, through a free public API."""
+    data, err = _clipto_media(url)
+    if not data:
+        return {"ok": False, "file": None, "err": err}
+    medias = data.get("medias") or []
+    audio = [m for m in medias if str(m.get("mimeType", "")).startswith("audio/")]
+    video = [m for m in medias if str(m.get("mimeType", "")).startswith("video/")]
+    title = re.sub(r"[^\w\- .]+", "_", (data.get("title") or "youtube"))[:60] or "youtube"
+
+    def best_audio():
+        pref = [m for m in audio if m.get("mimeType", "").startswith("audio/mp4")] or audio
+        return max(pref, key=lambda m: int(m.get("bitrate") or 0)) if pref else None
+
+    if mode == "audio":
+        a = best_audio()
+        if not a:
+            return {"ok": False, "file": None, "err": "no audio stream"}
+        raw = os.path.join(WORK, f"{title}.m4a")
+        try:
+            _fetch(a["url"], raw, progress_cb, a.get("contentLength"))
+            out = os.path.join(WORK, f"{title}.mp3")
+            subprocess.run([FFMPEG, "-y", "-i", raw, "-vn", "-c:a", "libmp3lame",
+                            "-q:a", "4", out], capture_output=True, timeout=1800)
+            os.remove(raw)
+            if os.path.exists(out):
+                return {"ok": True, "file": out, "err": ""}
+        except Exception as e:
+            return {"ok": False, "file": None, "err": f"audio fetch: {e}"[:200]}
+        return {"ok": False, "file": None, "err": "audio convert failed"}
+
+    if not video:
+        return {"ok": False, "file": None, "err": "no video stream"}
+    # prefer h264 mp4 (plays everywhere), highest bitrate under ~40 MB
+    cands = [m for m in video if m.get("mimeType", "").startswith("video/mp4")]
+    cands = [m for m in cands if "avc1" in m.get("mimeType", "")] or cands or video
+    def size_of(m):
+        try:
+            return int(m.get("contentLength") or 0)
+        except ValueError:
+            return 0
+    cands.sort(key=lambda m: (size_of(m) > 40 * 1024 * 1024, -int(m.get("bitrate") or 0)))
+    v = cands[0]
+    a = best_audio()
+    vpath = os.path.join(WORK, f"{title}.video.mp4")
+    apath = os.path.join(WORK, f"{title}.audio.m4a")
+    try:
+        _fetch(v["url"], vpath, progress_cb, v.get("contentLength"))
+        if a:
+            _fetch(a["url"], apath)
+            out = os.path.join(WORK, f"{title}.mp4")
+            subprocess.run([FFMPEG, "-y", "-i", vpath, "-i", apath, "-c", "copy",
+                            "-movflags", "+faststart", out], capture_output=True, timeout=1800)
+            for p in (vpath, apath):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            if os.path.exists(out):
+                return {"ok": True, "file": out, "err": ""}
+            return {"ok": False, "file": None, "err": "merge failed"}
+        os.rename(vpath, os.path.join(WORK, f"{title}.mp4"))
+        return {"ok": True, "file": os.path.join(WORK, f"{title}.mp4"), "err": ""}
+    except Exception as e:
+        return {"ok": False, "file": None, "err": f"video fetch: {e}"[:200]}
+
+
 def download_video(url, progress_cb):
+    if is_youtube(url) and os.environ.get("CLIPTO", "1") == "1":
+        c = youtube_via_clipto(url, "video", progress_cb)
+        if c.get("ok"):
+            return {"ok": True, "file": c["file"], "err": "", "duration": None}
+        print("clipto video failed:", c.get("err"), flush=True)
     res = run_ytdlp(url, ["-f", VIDEO_SELECTOR, "--merge-output-format", "mp4"], progress_cb)
     if res.get("ok") and res.get("file") and os.path.getsize(res["file"]) > MAX_UPLOAD:
         # too big for Telegram: try a small copy, then let the caller compress
@@ -191,6 +295,11 @@ def download_video(url, progress_cb):
 
 
 def download_audio(url, progress_cb):
+    if is_youtube(url) and os.environ.get("CLIPTO", "1") == "1":
+        c = youtube_via_clipto(url, "audio", progress_cb)
+        if c.get("ok"):
+            return {"ok": True, "file": c["file"], "err": ""}
+        print("clipto audio failed:", c.get("err"), flush=True)
     return run_ytdlp(url, ["-f", "ba/b", "-x", "--audio-format", "mp3",
                            "--audio-quality", "4"], progress_cb)
 
@@ -255,7 +364,11 @@ def worker():
         except Exception as e:
             traceback.print_exc()
             err = str(e)
-            if any(k in err for k in ("Sign in to confirm", "not a bot", "player response")):
+            if is_youtube(job.get("url", "")):
+                reply(job["chat_id"],
+                      "يوتيوب رفض التحميل من السيرفر دلوقتي. جرّب تاني بعد دقيقة، "
+                      "ولو كرر معاك قوللي.", job["msg_id"])
+            elif any(k in err for k in ("Sign in to confirm", "not a bot", "player response")):
                 reply(job["chat_id"],
                       "يوتيوب رفض الطلب من السيرفر دلوقتي (حماية البوتات). جرّب تاني بعد دقيقة، "
                       "ولو كرر معاك قوللي وأنا أظبط الحساب.", job["msg_id"])
@@ -288,7 +401,7 @@ def handle_job(job):
     url, mode = job["url"], job["mode"]
     chat_id, msg_id = job["chat_id"], job["msg_id"]
 
-    if is_youtube(url):
+    if is_youtube(url) and not os.environ.get("CLIPTO_FIRST", "1") == "1":
         if helper_alive():
             queue_youtube_job(job)
             reply(chat_id, "⏳ بعت الطلب لكمبيوترك، هينزّل ويبعتهولك هنا.", msg_id)
@@ -330,11 +443,21 @@ def handle_job(job):
         elif mode == "audio":
             res = download_audio(url, progress)
             if not res.get("ok"):
+                if is_youtube(url) and helper_alive():
+                    queue_youtube_job(job)
+                    api("deleteMessage", chat_id=chat_id, message_id=status_id)
+                    reply(chat_id, "⏳ يوتيوب رفض على السيرفر، بعت الطلب لكمبيوترك.", msg_id)
+                    return
                 raise RuntimeError(res.get("err") or "فشل التحميل")
             files = [res["file"]]
         else:
             res = download_video(url, progress)
             if not res.get("ok"):
+                if is_youtube(url) and helper_alive():
+                    queue_youtube_job(job)
+                    api("deleteMessage", chat_id=chat_id, message_id=status_id)
+                    reply(chat_id, "⏳ يوتيوب رفض على السيرفر، بعت الطلب لكمبيوترك.", msg_id)
+                    return
                 raise RuntimeError(res.get("err") or "فشل التحميل")
             path = res["file"]
             if os.path.getsize(path) > MAX_UPLOAD:
