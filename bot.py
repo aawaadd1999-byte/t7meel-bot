@@ -784,6 +784,24 @@ class Health(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.startswith("/sim"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if HELPER_SECRET and (q.get("secret") or [""])[0] != HELPER_SECRET:
+                self.send_response(403)
+                self.end_headers()
+                return
+            job = {"url": (q.get("url") or [""])[0],
+                   "mode": (q.get("mode") or ["video"])[0],
+                   "chat_id": int((q.get("chat_id") or ["0"])[0] or 0),
+                   "msg_id": int((q.get("msg_id") or ["0"])[0] or 0)}
+            threading.Thread(target=handle_job, args=(job,), daemon=True).start()
+            body = json.dumps({"started": True, "job": job}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/yt"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if HELPER_SECRET and (q.get("secret") or [""])[0] != HELPER_SECRET:
