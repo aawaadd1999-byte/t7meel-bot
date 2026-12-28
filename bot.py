@@ -273,7 +273,73 @@ def youtube_via_clipto(url, mode, progress_cb=None):
         return {"ok": False, "file": None, "err": f"video fetch: {e}"[:200]}
 
 
+# ---------------------------------------------------------------- cloudflare worker (youtube)
+YT_WORKER = os.environ.get("YT_WORKER", "https://t7meel-yt.aawaadd1999.workers.dev/")
+
+
+def youtube_via_worker(url, mode, progress_cb=None):
+    """Download YouTube through our Cloudflare Worker, which reaches the API from its own IP."""
+    want = "audio" if mode == "audio" else "video"
+    try:
+        r = requests.post(YT_WORKER, json={"url": url, "mode": want}, timeout=900, stream=True)
+    except Exception as e:
+        return {"ok": False, "file": None, "err": f"worker: {e}"[:200]}
+    if r.status_code != 200:
+        return {"ok": False, "file": None, "err": f"worker {r.status_code}"}
+    ctype = (r.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        try:
+            return {"ok": False, "file": None, "err": str(r.json())[:200]}
+        except Exception:
+            return {"ok": False, "file": None, "err": "worker json error"}
+    title = r.headers.get("x-title") or "youtube"
+    try:
+        title = urllib.parse.unquote(title)
+    except Exception:
+        pass
+    title = re.sub(r"[^\w\- .]+", "_", title)[:60] or "youtube"
+    if want == "audio":
+        raw = os.path.join(WORK, title + ".m4a")
+        try:
+            with open(raw, "wb") as fh:
+                for ch in r.iter_content(262144):
+                    if ch:
+                        fh.write(ch)
+        except Exception as e:
+            return {"ok": False, "file": None, "err": f"worker dl: {e}"[:200]}
+        out = os.path.join(WORK, title + ".mp3")
+        try:
+            subprocess.run([FFMPEG, "-y", "-i", raw, "-vn", "-c:a", "libmp3lame",
+                            "-q:a", "4", out], capture_output=True, timeout=1800)
+        except Exception:
+            pass
+        try:
+            os.remove(raw)
+        except OSError:
+            pass
+        if os.path.exists(out) and os.path.getsize(out) > 1024:
+            return {"ok": True, "file": out, "err": ""}
+        return {"ok": False, "file": None, "err": "audio convert failed"}
+    ext = ".mp4" if "mp4" in ctype else ".webm"
+    dst = os.path.join(WORK, title + ext)
+    try:
+        with open(dst, "wb") as fh:
+            for ch in r.iter_content(262144):
+                if ch:
+                    fh.write(ch)
+    except Exception as e:
+        return {"ok": False, "file": None, "err": f"worker dl: {e}"[:200]}
+    if os.path.exists(dst) and os.path.getsize(dst) > 1024:
+        return {"ok": True, "file": dst, "err": ""}
+    return {"ok": False, "file": None, "err": "empty media"}
+
+
 def download_video(url, progress_cb):
+    if is_youtube(url):
+        w = youtube_via_worker(url, "video", progress_cb)
+        if w.get("ok"):
+            return {"ok": True, "file": w["file"], "err": "", "duration": None}
+        print("worker video failed:", w.get("err"), flush=True)
     if is_youtube(url) and os.environ.get("CLIPTO", "1") == "1":
         c = youtube_via_clipto(url, "video", progress_cb)
         if c.get("ok"):
@@ -295,6 +361,11 @@ def download_video(url, progress_cb):
 
 
 def download_audio(url, progress_cb):
+    if is_youtube(url):
+        w = youtube_via_worker(url, "audio", progress_cb)
+        if w.get("ok"):
+            return {"ok": True, "file": w["file"], "err": ""}
+        print("worker audio failed:", w.get("err"), flush=True)
     if is_youtube(url) and os.environ.get("CLIPTO", "1") == "1":
         c = youtube_via_clipto(url, "audio", progress_cb)
         if c.get("ok"):
