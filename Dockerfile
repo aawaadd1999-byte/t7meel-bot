@@ -22,7 +22,7 @@ ENV PORT=7860 \
     POT_URL=http://127.0.0.1:4416 \
     MAX_CONCURRENT=1 \
     YT_MATRIX=0 \
-    SELFTEST_URLS=https://youtu.be/RIXHwS4xTI8,https://soundcloud.com/forss/flickermood
+    SELFTEST_URLS=https://www.youtube.com/watch?v=dQw4w9WgXcQ,https://youtu.be/RIXHwS4xTI8
 
 EXPOSE 7860
 ENTRYPOINT ["/usr/bin/tini","--"]
