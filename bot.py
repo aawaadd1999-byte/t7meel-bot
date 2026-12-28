@@ -159,11 +159,14 @@ def probe(url):
 
 # ---------------------------------------------------------------- media
 VIDEO_FORMATS = [
-    # best pair that fits comfortably under the Bot API limit
+    # best pair that fits comfortably under the Bot API limit, then progressively
+    # safer selectors (some sites, YouTube included, expose no progressive format)
     "bv*[filesize<40M]+ba[filesize<8M]/b[filesize<40M]",
-    "bv*[height<=480][filesize<40M]+ba[filesize<8M]/b[height<=480][filesize<40M]",
+    "bv*[height<=720]+ba/b[height<=720]",
+    "bv*[height<=480]+ba/b[height<=480]",
     "bv*[height<=360]+ba/b[height<=360]",
-    "b",
+    "bv*+ba/b",
+    "worst",
 ]
 
 
