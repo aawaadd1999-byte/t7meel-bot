@@ -22,7 +22,7 @@ ENV PORT=7860 \
     POT_URL=http://127.0.0.1:4416 \
     MAX_CONCURRENT=1 \
     YT_MATRIX=0 \
-    SELFTEST_URLS=https://www.youtube.com/watch?v=jNQXAC9IVRw,https://soundcloud.com/forss/flickermood
+    SELFTEST_URLS=https://x.com/SpaceX/status/1732824684683784516,https://www.facebook.com/watch/?v=10153231379946729,https://www.tiktok.com/@scout2015/video/6718335390845095173,https://www.instagram.com/reel/C0dQpXQrTLj/
 
 EXPOSE 7860
 ENTRYPOINT ["/usr/bin/tini","--"]
