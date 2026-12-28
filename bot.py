@@ -530,7 +530,7 @@ def get_updates(offset, timeout=50):
 # ---------------------------------------------------------------- health
 class Health(BaseHTTPRequestHandler):
     def do_POST(self):
-        if not self.path.startswith("/done"):
+        if not (self.path.startswith("/done") or self.path.startswith("/enqueue")):
             self.send_response(404)
             self.end_headers()
             return
@@ -543,8 +543,14 @@ class Health(BaseHTTPRequestHandler):
             self.send_response(403)
             self.end_headers()
             return
-        print("helper done:", body.get("id"), "ok=", body.get("ok"),
-              (body.get("error") or "")[:120], flush=True)
+        if self.path.startswith("/enqueue"):
+            jid = queue_youtube_job({"url": body.get("url", ""), "chat_id": body.get("chat_id"),
+                                     "msg_id": body.get("message_id", 1),
+                                     "mode": body.get("mode", "video")})
+            print("enqueued:", jid, body.get("url"), flush=True)
+        else:
+            print("helper done:", body.get("id"), "ok=", body.get("ok"),
+                  (body.get("error") or "")[:120], flush=True)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
