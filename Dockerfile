@@ -21,6 +21,7 @@ ENV PORT=7860 \
     WORK_DIR=/tmp/t7meel \
     POT_URL=http://127.0.0.1:4416 \
     MAX_CONCURRENT=1 \
+    YT_MATRIX=0 \
     SELFTEST_URLS=https://youtu.be/RIXHwS4xTI8,https://soundcloud.com/forss/flickermood
 
 EXPOSE 7860
