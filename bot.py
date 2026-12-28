@@ -553,7 +553,13 @@ class Health(BaseHTTPRequestHandler):
         if url.startswith("https://"):
             HELPER["url"] = url
             HELPER["ts"] = time.time()
-            print("helper registered:", url, flush=True)
+            reach = "unknown"
+            try:
+                pr = requests.get(f"{url}/ping", timeout=10)
+                reach = "yes" if pr.status_code == 200 else f"http {pr.status_code}"
+            except Exception as e:
+                reach = f"no ({type(e).__name__})"
+            print("helper registered:", url, "reachable:", reach, flush=True)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
