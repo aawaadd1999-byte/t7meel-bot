@@ -45,6 +45,8 @@ FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 YTDLP = shutil.which("yt-dlp") or "yt-dlp"
 PORT = int(os.environ.get("PORT", "7860"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "2"))
+HELPER_SECRET = os.environ.get("HELPER_SECRET", "").strip()
+HELPER = {"url": None, "ts": 0.0}
 
 os.makedirs(WORK, exist_ok=True)
 
@@ -260,9 +262,47 @@ def worker():
             JOBS.task_done()
 
 
+def is_youtube(url):
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host.endswith("youtube.com") or host.endswith("youtu.be") or host.endswith("youtube-nocookie.com")
+
+
+def helper_alive():
+    """True when the user's PC helper registered recently and answers /ping."""
+    if not HELPER["url"] or time.time() - HELPER["ts"] > 1200:
+        return False
+    try:
+        r = requests.get(f"{HELPER['url']}/ping", timeout=6)
+        return r.status_code == 200 and r.json().get("ok")
+    except Exception:
+        return False
+
+
+def forward_to_helper(job):
+    try:
+        r = requests.post(f"{HELPER['url']}/yt",
+                          json={"url": job["url"], "chat_id": job["chat_id"],
+                                "message_id": job["msg_id"], "mode": job["mode"]},
+                          headers={"X-Secret": HELPER_SECRET}, timeout=20)
+        return r.status_code in (200, 202)
+    except Exception as e:
+        print("helper forward failed:", e, flush=True)
+        return False
+
+
 def handle_job(job):
     url, mode = job["url"], job["mode"]
     chat_id, msg_id = job["chat_id"], job["msg_id"]
+
+    if is_youtube(url):
+        if helper_alive() and forward_to_helper(job):
+            reply(chat_id, "⏳ بعت الطلب لكمبيوترك، هينزّل ويبعتهولك هنا.", msg_id)
+            return
+        reply(chat_id,
+              "يوتيوب مش شغال من السيرفر (محظور)، ومحتاج كمبيوترك يكون شغال:\n"
+              "افتح برنامج «T7meel Helper» على الكمبيوتر وسيبه مفتوح، وبعدها ابعت اللينك تاني.",
+              msg_id)
+        return
 
     status_id = api("sendMessage", chat_id=chat_id, text="⏳ بحمّل...",
                     reply_to_message_id=msg_id,
@@ -495,6 +535,30 @@ def get_updates(offset, timeout=50):
 
 # ---------------------------------------------------------------- health
 class Health(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if not self.path.startswith("/register"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            body = {}
+        if HELPER_SECRET and body.get("secret") != HELPER_SECRET:
+            self.send_response(403)
+            self.end_headers()
+            return
+        url = (body.get("url") or "").rstrip("/")
+        if url.startswith("https://"):
+            HELPER["url"] = url
+            HELPER["ts"] = time.time()
+            print("helper registered:", url, flush=True)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"ok":true}')
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
