@@ -1,0 +1,20 @@
+name: yt-test
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: video url
+        required: true
+        default: https://www.youtube.com/watch?v=jNQXAC9IVRw
+jobs:
+  dl:
+    runs-on: ubuntu-latest
+    steps:
+      - name: install
+        run: pip install -q --upgrade yt-dlp
+      - name: probe
+        run: yt-dlp --version && yt-dlp --simulate --print "%(title)s | %(duration)s" "${{ inputs.url }}"
+      - name: download
+        run: |
+          yt-dlp -f "b[height<=480]/b" -o "out.%(ext)s" "${{ inputs.url }}"
+          ls -l out.* || true
