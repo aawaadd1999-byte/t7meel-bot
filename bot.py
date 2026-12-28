@@ -46,7 +46,9 @@ YTDLP = shutil.which("yt-dlp") or "yt-dlp"
 PORT = int(os.environ.get("PORT", "7860"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "2"))
 HELPER_SECRET = os.environ.get("HELPER_SECRET", "").strip()
-HELPER = {"url": None, "ts": 0.0}
+HELPER = {"ts": 0.0}
+JOBS_YT = []
+JOB_SEQ = {"n": 0}
 
 os.makedirs(WORK, exist_ok=True)
 
@@ -268,26 +270,17 @@ def is_youtube(url):
 
 
 def helper_alive():
-    """True when the user's PC helper registered recently and answers /ping."""
-    if not HELPER["url"] or time.time() - HELPER["ts"] > 1200:
-        return False
-    try:
-        r = requests.get(f"{HELPER['url']}/ping", timeout=6)
-        return r.status_code == 200 and r.json().get("ok")
-    except Exception:
-        return False
+    """True when the user's PC helper polled us recently."""
+    return time.time() - HELPER["ts"] < 120
 
 
-def forward_to_helper(job):
-    try:
-        r = requests.post(f"{HELPER['url']}/yt",
-                          json={"url": job["url"], "chat_id": job["chat_id"],
-                                "message_id": job["msg_id"], "mode": job["mode"]},
-                          headers={"X-Secret": HELPER_SECRET}, timeout=20)
-        return r.status_code in (200, 202)
-    except Exception as e:
-        print("helper forward failed:", e, flush=True)
-        return False
+def queue_youtube_job(job):
+    JOB_SEQ["n"] += 1
+    item = {"id": JOB_SEQ["n"], "url": job["url"], "chat_id": job["chat_id"],
+            "message_id": job["msg_id"], "mode": job["mode"], "ts": time.time()}
+    JOBS_YT.append(item)
+    del JOBS_YT[:-20]
+    return item["id"]
 
 
 def handle_job(job):
@@ -295,13 +288,14 @@ def handle_job(job):
     chat_id, msg_id = job["chat_id"], job["msg_id"]
 
     if is_youtube(url):
-        if helper_alive() and forward_to_helper(job):
+        if helper_alive():
+            queue_youtube_job(job)
             reply(chat_id, "⏳ بعت الطلب لكمبيوترك، هينزّل ويبعتهولك هنا.", msg_id)
-            return
-        reply(chat_id,
-              "يوتيوب مش شغال من السيرفر (محظور)، ومحتاج كمبيوترك يكون شغال:\n"
-              "افتح برنامج «T7meel Helper» على الكمبيوتر وسيبه مفتوح، وبعدها ابعت اللينك تاني.",
-              msg_id)
+        else:
+            reply(chat_id,
+                  "يوتيوب محظور على السيرفر، ومحتاج كمبيوترك يكون شغال:\n"
+                  "افتح برنامج «T7meel Helper» على الكمبيوتر وسيبه مفتوح، وبعدها ابعت اللينك تاني.",
+                  msg_id)
         return
 
     status_id = api("sendMessage", chat_id=chat_id, text="⏳ بحمّل...",
@@ -536,7 +530,7 @@ def get_updates(offset, timeout=50):
 # ---------------------------------------------------------------- health
 class Health(BaseHTTPRequestHandler):
     def do_POST(self):
-        if not self.path.startswith("/register"):
+        if not self.path.startswith("/done"):
             self.send_response(404)
             self.end_headers()
             return
@@ -549,30 +543,29 @@ class Health(BaseHTTPRequestHandler):
             self.send_response(403)
             self.end_headers()
             return
-        url = (body.get("url") or "").rstrip("/")
-        if url.startswith("https://"):
-            HELPER["url"] = url
-            HELPER["ts"] = time.time()
-            def check_reach(u=url):
-                reach = "no (timeout)"
-                for _ in range(5):
-                    try:
-                        pr = requests.get(f"{u}/ping", timeout=10)
-                        reach = "yes" if pr.status_code == 200 else f"http {pr.status_code}"
-                        if pr.status_code == 200:
-                            break
-                    except Exception as e:
-                        reach = f"no ({type(e).__name__})"
-                    time.sleep(5)
-                print("helper reachable:", u, "->", reach, flush=True)
-
-            threading.Thread(target=check_reach, daemon=True).start()
+        print("helper done:", body.get("id"), "ok=", body.get("ok"),
+              (body.get("error") or "")[:120], flush=True)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(b'{"ok":true}')
 
     def do_GET(self):
+        if self.path.startswith("/pending"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if HELPER_SECRET and (q.get("secret") or [""])[0] != HELPER_SECRET:
+                self.send_response(403)
+                self.end_headers()
+                return
+            HELPER["ts"] = time.time()
+            job = JOBS_YT.pop(0) if JOBS_YT else {}
+            body = json.dumps(job, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.end_headers()
