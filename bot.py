@@ -713,6 +713,34 @@ class Health(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.startswith("/yt"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if HELPER_SECRET and (q.get("secret") or [""])[0] != HELPER_SECRET:
+                self.send_response(403)
+                self.end_headers()
+                return
+            target = (q.get("url") or [""])[0]
+            mode = (q.get("mode") or ["video"])[0]
+            t0 = time.time()
+            try:
+                r = download_audio(target, lambda p: None) if mode == "audio" else download_video(target, lambda p: None)
+                out = {"ok": bool(r.get("ok")), "err": (r.get("err") or "")[:400],
+                       "size": os.path.getsize(r["file"]) if r.get("ok") and r.get("file") and os.path.exists(r["file"]) else 0,
+                       "secs": round(time.time() - t0, 1)}
+                if out["size"]:
+                    try:
+                        os.remove(r["file"])
+                    except OSError:
+                        pass
+            except Exception as e:
+                out = {"ok": False, "err": f"{type(e).__name__}: {str(e)[:300]}", "secs": round(time.time() - t0, 1)}
+            body = json.dumps(out, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/pending"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if HELPER_SECRET and (q.get("secret") or [""])[0] != HELPER_SECRET:
