@@ -357,6 +357,28 @@ def handle_job(job):
 
 
 # ---------------------------------------------------------------- selftest
+YT_CLIENTS = ["", "android_vr", "web_safari", "mweb", "tv", "ios", "android"]
+
+
+def yt_client_matrix(url):
+    """Log which YouTube player clients still work from this host (diagnostic)."""
+    for c in YT_CLIENTS:
+        extra = ["-J", "--no-download"]
+        if c:
+            extra = ["--extractor-args", f"youtube:player_client={c}"] + extra
+        t0 = time.time()
+        try:
+            out = subprocess.run(ytdlp_cmd(extra + [url]), capture_output=True, text=True, timeout=120)
+            dt = time.time() - t0
+            if out.returncode == 0:
+                print(f"YTCLIENT OK client={c or 'default'} secs={dt:.1f}", flush=True)
+            else:
+                err = (out.stderr or out.stdout or "").strip().splitlines()
+                print(f"YTCLIENT FAIL client={c or 'default'} secs={dt:.1f} :: {err[-1][:200] if err else ''}", flush=True)
+        except Exception as e:
+            print(f"YTCLIENT EXC client={c or 'default'} {e}", flush=True)
+
+
 def self_test():
     """Startup check: can this host actually download? Logs only, no user impact."""
     if os.environ.get("SELFTEST", "1") != "1":
@@ -365,6 +387,8 @@ def self_test():
         "SELFTEST_URLS",
         "https://www.youtube.com/watch?v=BaW_jenozKc,https://soundcloud.com/forss/flickermood",
     ).split(",") if u.strip()]
+    if os.environ.get("YT_MATRIX", "1") == "1" and urls:
+        yt_client_matrix(urls[0])
     for u in urls:
         t0 = time.time()
         try:
