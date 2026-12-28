@@ -158,31 +158,31 @@ def probe(url):
 
 
 # ---------------------------------------------------------------- media
-VIDEO_FORMATS = [
-    # best pair that fits comfortably under the Bot API limit, then progressively
-    # safer selectors (some sites, YouTube included, expose no progressive format)
-    "bv*[filesize<40M]+ba[filesize<8M]/b[filesize<40M]",
-    "bv*[height<=720]+ba/b[height<=720]",
-    "bv*[height<=480]+ba/b[height<=480]",
-    "bv*[height<=360]+ba/b[height<=360]",
-    "bv*+ba/b",
-    "worst",
-]
+# one invocation, internal fallbacks: re-running yt-dlp per format re-extracts the
+# page each time and gets the IP throttled on YouTube
+VIDEO_SELECTOR = (
+    "bv*[filesize<40M]+ba[filesize<8M]/b[filesize<40M]"
+    "/bv*[height<=720]+ba/b[height<=720]"
+    "/bv*[height<=480]+ba/b[height<=480]"
+    "/bv*+ba/b/worst"
+)
+SMALL_VIDEO_SELECTOR = "bv*[height<=360]+ba/b[height<=360]/worst"
 
 
 def download_video(url, progress_cb):
-    last = {}
-    for fmt in VIDEO_FORMATS:
-        res = run_ytdlp(url, ["-f", fmt, "--merge-output-format", "mp4"], progress_cb)
-        if res["ok"] and os.path.getsize(res["file"]) <= MAX_UPLOAD:
-            return res
-        last = res
-        if res["file"] and os.path.exists(res["file"]):
+    res = run_ytdlp(url, ["-f", VIDEO_SELECTOR, "--merge-output-format", "mp4"], progress_cb)
+    if res.get("ok") and res.get("file") and os.path.getsize(res["file"]) > MAX_UPLOAD:
+        # too big for Telegram: try a small copy, then let the caller compress
+        big = res["file"]
+        small = run_ytdlp(url, ["-f", SMALL_VIDEO_SELECTOR, "--merge-output-format", "mp4"], progress_cb)
+        if small.get("ok") and small.get("file") and os.path.getsize(small["file"]) <= MAX_UPLOAD:
             try:
-                os.remove(res["file"])
+                os.remove(big)
             except OSError:
                 pass
-    return last
+            return small
+        return res
+    return res
 
 
 def download_audio(url, progress_cb):
@@ -247,9 +247,15 @@ def worker():
         job = JOBS.get()
         try:
             handle_job(job)
-        except Exception:
+        except Exception as e:
             traceback.print_exc()
-            reply(job["chat_id"], "حصل خطأ غير متوقع. جرّب اللينك تاني.", job["msg_id"])
+            err = str(e)
+            if any(k in err for k in ("Sign in to confirm", "not a bot", "player response")):
+                reply(job["chat_id"],
+                      "يوتيوب رفض الطلب من السيرفر دلوقتي (حماية البوتات). جرّب تاني بعد دقيقة، "
+                      "ولو كرر معاك قوللي وأنا أظبط الحساب.", job["msg_id"])
+            else:
+                reply(job["chat_id"], f"مقدرتش أنزّل اللينك ده:\n{err[:200]}", job["msg_id"])
         finally:
             JOBS.task_done()
 
