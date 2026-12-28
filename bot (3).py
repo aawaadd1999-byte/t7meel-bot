@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""بوت تحميل — Telegram downloader bot (yt-dlp + ffmpeg).
+
+Long-polling bot. Sends a link, gets the file back (video / audio / image).
+Free-tier friendly: single process, small health HTTP server for hosts that
+need a port, 50 MB Bot API upload limit handled by a format ladder + ffmpeg
+re-encode fallback.
+"""
+
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import requests
+
+# ---------------------------------------------------------------- config
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+if not BOT_TOKEN:
+    p = os.environ.get("BOT_TOKEN_FILE", "")
+    if p and os.path.exists(p):
+        BOT_TOKEN = open(p).read().strip()
+if not BOT_TOKEN:
+    sys.exit("BOT_TOKEN missing")
+
+API = f"https://api.telegram.org/bot{BOT_TOKEN}"
+
+_raw_ids = os.environ.get("ALLOWED_IDS", "6806479117")
+ALLOWED = {int(x) for x in re.findall(r"\d+", _raw_ids)} or {6806479117}
+
+WORK = os.environ.get("WORK_DIR", "/tmp/t7meel")
+COOKIES = os.environ.get("COOKIES_FILE", "")
+POT_URL = os.environ.get("POT_URL", "http://127.0.0.1:4416")
+MAX_UPLOAD = 49 * 1024 * 1024          # Bot API hard limit is 50 MB
+FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+YTDLP = shutil.which("yt-dlp") or "yt-dlp"
+PORT = int(os.environ.get("PORT", "7860"))
+MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "2"))
+
+os.makedirs(WORK, exist_ok=True)
+
+URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
+# ---------------------------------------------------------------- telegram
+def api(method, **params):
+    """Plain Bot API call (no file upload)."""
+    r = requests.post(f"{API}/{method}", data=params, timeout=60)
+    try:
+        return r.json()
+    except Exception:
+        return {"ok": False, "description": r.text[:300]}
+
+
+def api_upload(method, field, path, **params):
+    """Multipart upload of one file."""
+    with open(path, "rb") as fh:
+        files = {field: (os.path.basename(path), fh)}
+        r = requests.post(f"{API}/{method}", data=params, files=files, timeout=900)
+    try:
+        return r.json()
+    except Exception:
+        return {"ok": False, "description": r.text[:300]}
+
+
+def reply(chat_id, text, reply_to=None, keyboard=None, markdown=False):
+    p = {"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": "true"}
+    if reply_to:
+        p["reply_to_message_id"] = reply_to
+        p["allow_sending_without_reply"] = "true"
+    if markdown:
+        p["parse_mode"] = "HTML"
+    if keyboard:
+        p["reply_markup"] = json.dumps(keyboard)
+    return api("sendMessage", **p)
+
+
+# ---------------------------------------------------------------- yt-dlp
+def ytdlp_cmd(extra):
+    cmd = [
+        YTDLP, "--no-playlist", "--no-warnings", "--newline", "--no-part",
+        "--no-mtime", "--socket-timeout", "25", "--retries", "3",
+        "--fragment-retries", "3", "--concurrent-fragments", "4",
+        "--ffmpeg-location", FFMPEG,
+        "--restrict-filenames", "--trim-filenames", "80",
+        "--paths", WORK, "--paths", f"temp:{WORK}",
+        "--print", "after_move:__FILE__:%(filepath)s",
+        "--print", "before_dl:__TITLE__:%(title)s",
+        "--print", "before_dl:__DUR__:%(duration)s",
+        "--print", "before_dl:__SIZE__:%(filesize,filesize_approx)s",
+    ]
+    if COOKIES and os.path.exists(COOKIES):
+        cmd += ["--cookies", COOKIES]
+    if POT_URL:
+        cmd += ["--extractor-args", f"youtubepot-bgutilhttp:base_url={POT_URL}"]
+    if shutil.which("node"):
+        cmd += ["--js-runtimes", "node"]
+    return cmd + extra
+
+
+def run_ytdlp(url, extra, progress_cb=None):
+    """Run yt-dlp, stream progress, return dict(ok, file, title, duration, err)."""
+    cmd = ytdlp_cmd(extra + [url])
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, bufsize=1, errors="replace")
+    info = {"file": None, "title": None, "duration": None, "size": None}
+    err_lines = []
+    for line in proc.stdout:
+        line = line.rstrip()
+        if line.startswith("__FILE__:"):
+            info["file"] = line[9:]
+        elif line.startswith("__TITLE__:"):
+            info["title"] = line[10:]
+        elif line.startswith("__DUR__:"):
+            try:
+                info["duration"] = float(line[8:])
+            except ValueError:
+                pass
+        elif line.startswith("__SIZE__:"):
+            try:
+                info["size"] = int(float(line[9:]))
+            except ValueError:
+                pass
+        elif line.startswith("[download]") and "%" in line:
+            m = re.search(r"(\d{1,3}(?:\.\d)?)%", line)
+            if m and progress_cb:
+                progress_cb(float(m.group(1)))
+        elif line.startswith("ERROR:"):
+            err_lines.append(line[6:].strip())
+        elif "ERROR:" in line:
+            err_lines.append(line)
+    proc.wait()
+    info["ok"] = proc.returncode == 0 and bool(info["file"]) and os.path.exists(info["file"] or "")
+    info["err"] = " | ".join(err_lines[-3:])[:600]
+    return info
+
+
+def probe(url):
+    """Get title/duration/size without downloading."""
+    cmd = ytdlp_cmd(["-J", "--no-download", url])
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if out.returncode != 0:
+            return {"ok": False, "err": (out.stderr or out.stdout or "")[-600:]}
+        data = json.loads(out.stdout.strip().splitlines()[-1])
+        return {"ok": True, "title": data.get("title"), "duration": data.get("duration"),
+                "extractor": data.get("extractor_key") or data.get("extractor")}
+    except Exception as e:
+        return {"ok": False, "err": str(e)[:300]}
+
+
+# ---------------------------------------------------------------- media
+VIDEO_FORMATS = [
+    # best pair that fits comfortably under the Bot API limit
+    "bv*[filesize<40M]+ba[filesize<8M]/b[filesize<40M]",
+    "bv*[height<=480][filesize<40M]+ba[filesize<8M]/b[height<=480][filesize<40M]",
+    "bv*[height<=360]+ba/b[height<=360]",
+    "b",
+]
+
+
+def download_video(url, progress_cb):
+    last = {}
+    for fmt in VIDEO_FORMATS:
+        res = run_ytdlp(url, ["-f", fmt, "--merge-output-format", "mp4"], progress_cb)
+        if res["ok"] and os.path.getsize(res["file"]) <= MAX_UPLOAD:
+            return res
+        last = res
+        if res["file"] and os.path.exists(res["file"]):
+            try:
+                os.remove(res["file"])
+            except OSError:
+                pass
+    return last
+
+
+def download_audio(url, progress_cb):
+    return run_ytdlp(url, ["-f", "ba/b", "-x", "--audio-format", "mp3",
+                           "--audio-quality", "4"], progress_cb)
+
+
+def download_image(url):
+    """Direct image fetch for image links yt-dlp does not handle well."""
+    r = requests.get(url, timeout=60, stream=True,
+                     headers={"User-Agent": "Mozilla/5.0 (Telegram downloader bot)"})
+    ctype = r.headers.get("content-type", "")
+    if r.status_code != 200 or not ctype.startswith("image/"):
+        return None
+    ext = ctype.split("/")[1].split(";")[0].replace("jpeg", "jpg")
+    path = os.path.join(WORK, f"img_{int(time.time())}.{ext}")
+    with open(path, "wb") as f:
+        for chunk in r.iter_content(65536):
+            f.write(chunk)
+    return path if os.path.getsize(path) > 1000 else None
+
+
+def compress_to_fit(src, duration, target=46 * 1024 * 1024):
+    """Re-encode to roughly fit under the upload limit."""
+    if not duration or duration <= 0:
+        return None
+    total_kbps = (target * 8 / duration) / 1000
+    v_kbps = int(max(150, total_kbps - 96 - 8))
+    if v_kbps < 120:
+        return None
+    dst = os.path.splitext(src)[0] + "_small.mp4"
+    cmd = [FFMPEG, "-y", "-i", src, "-c:v", "libx264", "-preset", "veryfast",
+           "-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.3)}k",
+           "-bufsize", f"{int(v_kbps * 2)}k", "-vf", "scale=-2:min(720\\,ih)",
+           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", dst]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=1800)
+    except Exception:
+        return None
+    if os.path.exists(dst) and 0 < os.path.getsize(dst) <= MAX_UPLOAD:
+        return dst
+    return None
+
+
+def human(n):
+    if not n:
+        return "?"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+# ---------------------------------------------------------------- jobs
+JOBS = queue.Queue()
+JOB_ID = 0
+
+
+def worker():
+    while True:
+        job = JOBS.get()
+        try:
+            handle_job(job)
+        except Exception:
+            traceback.print_exc()
+            reply(job["chat_id"], "حصل خطأ غير متوقع. جرّب اللينك تاني.", job["msg_id"])
+        finally:
+            JOBS.task_done()
+
+
+def handle_job(job):
+    url, mode = job["url"], job["mode"]
+    chat_id, msg_id = job["chat_id"], job["msg_id"]
+
+    status_id = api("sendMessage", chat_id=chat_id, text="⏳ بحمّل...",
+                    reply_to_message_id=msg_id,
+                    allow_sending_without_reply="true")["result"]["message_id"]
+    last_edit = [0.0]
+
+    def progress(pct):
+        now = time.time()
+        if now - last_edit[0] < 4:
+            return
+        last_edit[0] = now
+        bar_len = 10
+        filled = int(pct / 100 * bar_len)
+        bar = "█" * filled + "░" * (bar_len - filled)
+        api("editMessageText", chat_id=chat_id, message_id=status_id,
+            text=f"⏳ بحمّل... {bar} {pct:.0f}%")
+
+    files = []
+    try:
+        if mode == "image":
+            path = download_image(url)
+            if path:
+                files = [path]
+            else:
+                res = download_video(url, progress)
+                if res.get("ok"):
+                    files = [res["file"]]
+                else:
+                    raise RuntimeError(res.get("err") or "تعذر تحميل الصورة")
+        elif mode == "audio":
+            res = download_audio(url, progress)
+            if not res.get("ok"):
+                raise RuntimeError(res.get("err") or "فشل التحميل")
+            files = [res["file"]]
+        else:
+            res = download_video(url, progress)
+            if not res.get("ok"):
+                raise RuntimeError(res.get("err") or "فشل التحميل")
+            path = res["file"]
+            if os.path.getsize(path) > MAX_UPLOAD:
+                api("editMessageText", chat_id=chat_id, message_id=status_id,
+                    text="⏳ الملف كبير، بضغطه عشان يعدي حد تليجرام (50 ميجا)...")
+                small = compress_to_fit(path, res.get("duration"))
+                if small:
+                    files = [small]
+                else:
+                    # fall back to audio so he still gets something
+                    a = download_audio(url, progress)
+                    files = [a["file"]] if a.get("ok") else [path]
+            else:
+                files = [path]
+
+        api("deleteMessage", chat_id=chat_id, message_id=status_id)
+        sent = 0
+        for f in files:
+            if not f or not os.path.exists(f):
+                continue
+            size = os.path.getsize(f)
+            name = os.path.basename(f)
+            if size > MAX_UPLOAD:
+                reply(chat_id, f"الملف {human(size)} أكبر من حد تليجرام 50 ميجا ومقدرتش أصغّره.\n"
+                               f"جرّب الصوت بس: /start ثم اللينك واختار «صوت».", msg_id)
+                continue
+            low = f.lower()
+            if low.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")):
+                r = api_upload("sendPhoto", "photo", f, chat_id=chat_id,
+                               reply_to_message_id=msg_id)
+            elif low.endswith((".mp3", ".m4a", ".opus", ".ogg", ".flac", ".wav")):
+                r = api_upload("sendAudio", "audio", f, chat_id=chat_id,
+                               reply_to_message_id=msg_id)
+            else:
+                r = api_upload("sendVideo", "video", f, chat_id=chat_id,
+                               reply_to_message_id=msg_id, supports_streaming="true")
+                if not r.get("ok"):
+                    r = api_upload("sendDocument", "document", f, chat_id=chat_id,
+                                   reply_to_message_id=msg_id)
+            if r.get("ok"):
+                sent += 1
+            else:
+                reply(chat_id, f"وصل الملف بس مش قدر يتبعت: {r.get('description', '')[:200]}", msg_id)
+        if not sent:
+            reply(chat_id, "مقدرتش أطلع ملف من اللينك ده.", msg_id)
+    finally:
+        for f in files:
+            if f and os.path.exists(f):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+
+
+
+
+# ---------------------------------------------------------------- selftest
+def self_test():
+    """Startup check: can this host actually download? Logs only, no user impact."""
+    if os.environ.get("SELFTEST", "1") != "1":
+        return
+    urls = [u.strip() for u in os.environ.get(
+        "SELFTEST_URLS",
+        "https://www.youtube.com/watch?v=BaW_jenozKc,https://soundcloud.com/forss/flickermood",
+    ).split(",") if u.strip()]
+    for u in urls:
+        t0 = time.time()
+        try:
+            r = download_video(u, lambda p: None)
+            dt = time.time() - t0
+            if r.get("ok") and r.get("file") and os.path.exists(r["file"]):
+                print(f"SELFTEST OK {u} size={os.path.getsize(r['file'])} secs={dt:.1f}", flush=True)
+                try:
+                    os.remove(r["file"])
+                except OSError:
+                    pass
+            else:
+                print(f"SELFTEST FAIL {u} secs={dt:.1f} err={r.get('err')}", flush=True)
+        except Exception as e:
+            print(f"SELFTEST EXC {u} {e}", flush=True)
+
+# ---------------------------------------------------------------- handlers
+WELCOME = (
+    "أهلاً 👋\n\n"
+    "ابعتلي أي لينك وأنا أنزّله لك:\n"
+    "• يوتيوب، فيسبوك، إنستجرام، تيك توك، تويتر/X\n"
+    "• ساوند كلاود، سبوتيفاي (المتاح)، فيميو، ديلي موشن\n"
+    "• وأغلب مواقع الفيديو والصوت والصور\n\n"
+    "هسألك تحب فيديو ولا صوت، وبعدين أبعتلك الملف هنا.\n"
+    "الحد الأقصى لتليجرام 50 ميجا — لو أكبر بضغطه أو أبعتلك الصوت."
+)
+
+HELP = (
+    "طريقة الاستخدام:\n"
+    "1) ابعت اللينك.\n"
+    "2) اختار: 🎬 فيديو / 🎵 صوت.\n"
+    "3) استنى الملف.\n\n"
+    "أوامر: /start /help\n"
+    "لو اللينك مش شغال، ممكن الموقع محتاج تسجيل دخول — قوللي وأنا أشوف."
+)
+
+
+def handle_update(u):
+    if "callback_query" in u:
+        cq = u["callback_query"]
+        uid = cq["from"]["id"]
+        data = cq.get("data", "")
+        if uid not in ALLOWED:
+            api("answerCallbackQuery", callback_query_id=cq["id"], text="البوت ده خاص.")
+            return
+        api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
+        mode, _, url = data.partition("|")
+        api("editMessageReplyMarkup", chat_id=cq["message"]["chat"]["id"],
+            message_id=cq["message"]["message_id"])
+        global JOB_ID
+        JOB_ID += 1
+        JOBS.put({"url": url, "mode": mode, "chat_id": cq["message"]["chat"]["id"],
+                  "msg_id": cq["message"]["message_id"]})
+        return
+
+    msg = u.get("message") or u.get("edited_message")
+    if not msg:
+        return
+    chat_id = msg["chat"]["id"]
+    uid = msg.get("from", {}).get("id")
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+
+    if uid not in ALLOWED:
+        reply(chat_id, "البوت ده خاص بصاحبه 🙏")
+        return
+
+    if text.startswith("/start"):
+        reply(chat_id, WELCOME)
+        return
+    if text.startswith("/help"):
+        reply(chat_id, HELP)
+        return
+    if text.strip() == "/diag":
+        reply(chat_id, "بجرب التحميل على السيرفر دلوقتي… النتيجة هتوصلك في رسالة.")
+        threading.Thread(target=self_test, daemon=True).start()
+        return
+    if text.startswith("/id"):
+        reply(chat_id, f"chat id: {chat_id}")
+        return
+
+    urls = URL_RE.findall(text)
+    if not urls:
+        reply(chat_id, "ابعتلي لينك بس وأنا أنزّله لك 👌")
+        return
+
+    url = urls[0].rstrip(").,،؟!")
+    kb = {"inline_keyboard": [[
+        {"text": "🎬 فيديو", "callback_data": f"video|{url}"},
+        {"text": "🎵 صوت", "callback_data": f"audio|{url}"},
+    ]]}
+    reply(chat_id, f"اللينك:\n{url}\n\nتحب أنزّله إزاي؟", msg["message_id"], keyboard=kb)
+
+
+def get_updates(offset, timeout=50):
+    try:
+        r = requests.get(f"{API}/getUpdates",
+                         params={"offset": offset, "timeout": timeout,
+                                 "allowed_updates": json.dumps(["message", "callback_query"])},
+                         timeout=timeout + 20)
+        return r.json()
+    except Exception:
+        return {"ok": False}
+
+
+# ---------------------------------------------------------------- health
+class Health(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"t7meel bot running")
+
+    def log_message(self, *a):
+        pass
+
+
+def serve_health():
+    try:
+        HTTPServer(("0.0.0.0", PORT), Health).serve_forever()
+    except Exception as e:
+        print("health server:", e, flush=True)
+
+
+# ---------------------------------------------------------------- main
+def main():
+    me = api("getMe")
+    print("bot:", me.get("result", {}).get("username"), flush=True)
+    threading.Thread(target=serve_health, daemon=True).start()
+    for _ in range(MAX_CONCURRENT):
+        threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=self_test, daemon=True).start()
+
+    offset = 0
+    while True:
+        data = get_updates(offset)
+        if not data.get("ok"):
+            time.sleep(3)
+            continue
+        for u in data.get("result", []):
+            offset = u["update_id"] + 1
+            try:
+                handle_update(u)
+            except Exception:
+                traceback.print_exc()
+
+
+if __name__ == "__main__":
+    main()
