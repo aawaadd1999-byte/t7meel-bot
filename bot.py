@@ -572,7 +572,10 @@ class Health(BaseHTTPRequestHandler):
             try:
                 headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36",
                            "Accept": "application/json, text/plain, */*"}
-                if method == "post":
+                as_json = (q.get("json") or ["0"])[0] == "1"
+                if method == "post" and as_json:
+                    r = requests.post(target, json=data, headers=headers, timeout=40)
+                elif method == "post":
                     r = requests.post(target, data=data, headers=headers, timeout=40)
                 else:
                     r = requests.get(target, params=data, headers=headers, timeout=40)
