@@ -559,6 +559,34 @@ class Health(BaseHTTPRequestHandler):
         self.wfile.write(b'{"ok":true}')
 
     def do_GET(self):
+        if self.path.startswith("/probe"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if HELPER_SECRET and (q.get("secret") or [""])[0] != HELPER_SECRET:
+                self.send_response(403)
+                self.end_headers()
+                return
+            target = (q.get("url") or [""])[0]
+            method = (q.get("method") or ["get"])[0].lower()
+            data = json.loads((q.get("data") or ["{}"])[0] or "{}")
+            out = {"url": target, "method": method}
+            try:
+                headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36",
+                           "Accept": "application/json, text/plain, */*"}
+                if method == "post":
+                    r = requests.post(target, data=data, headers=headers, timeout=40)
+                else:
+                    r = requests.get(target, params=data, headers=headers, timeout=40)
+                out["status"] = r.status_code
+                out["snippet"] = r.text[:400]
+            except Exception as e:
+                out["error"] = f"{type(e).__name__}: {str(e)[:160]}"
+            body = json.dumps(out, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/pending"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if HELPER_SECRET and (q.get("secret") or [""])[0] != HELPER_SECRET:
