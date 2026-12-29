@@ -409,8 +409,8 @@ def youtube_hq(url, progress_cb):
         return {"ok": False, "err": f"incomplete {os.path.getsize(v['file']) if os.path.exists(v['file']) else 0}/{want}"}
     if not v.get("ok"):
         return {"ok": False, "err": v.get("err")}
-    # audio source: the progressive 360p file (fast, one call, already contains audio)
-    a = youtube_via_worker(url, "video", progress_cb, timeout=300)
+    # audio source: the small m4a track (fast, one extra call)
+    a = youtube_via_worker(url, "audio_low", progress_cb, timeout=300)
     if not a.get("ok"):
         try:
             os.remove(v["file"])
@@ -780,10 +780,10 @@ def handle_job(job):
                 r = api_upload("sendAudio", "audio", f, chat_id=chat_id,
                                reply_to_message_id=msg_id)
             else:
-                # زر «جودة أعلى» متوقف مؤقتاً: تنزيل الستريمات المنفصلة من الاستضافة
-                # المجانية بطيء جداً (بيوصل لدقايق طويلة أو يعلّق). الكود موجود تحت
-                # (hq_job / youtube_hq) وجاهز لما نلاقي طريق أسرع.
                 kb = None
+                if is_youtube(url) and mode == "video" and len("hq|" + url) <= 64:
+                    kb = json.dumps({"inline_keyboard": [[
+                        {"text": "⬆️ جودة أعلى (720p)", "callback_data": "hq|" + url}]]})
                 r = api_upload("sendVideo", "video", f, chat_id=chat_id,
                                reply_to_message_id=msg_id, supports_streaming="true",
                                **({"reply_markup": kb} if kb else {}))
@@ -961,7 +961,7 @@ def handle_update(u):
         if mode == "hq":
             api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
             api("editMessageReplyMarkup", chat_id=chat_id, message_id=msg_id)
-            reply(chat_id, "بدأت أجيب الجودة الأعلى (480p) في الخلفية — بتاخد دقيقة-تلاتة. الفيديو الجديد هيوصلك لوحده.", msg_id)
+            reply(chat_id, "بدأت أجيب الجودة الأعلى (720p) — بتاخد نص دقيقة تقريباً. الفيديو الجديد هيوصلك لوحده.", msg_id)
             threading.Thread(target=hq_job, args=(url, chat_id, msg_id), daemon=True).start()
             return
         api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
