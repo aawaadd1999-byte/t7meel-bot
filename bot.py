@@ -90,7 +90,7 @@ def upload_via_worker(path, chat_id, kind="video"):
     try:
         r = requests.post(YT_WORKER.rstrip("/") + "/upload", data=data, timeout=900,
                           headers={"x-bot-token": BOT_TOKEN, "x-chat-id": str(chat_id),
-                                   "x-kind": kind, "x-filename": name,
+                                   "x-kind": kind, "x-filename": urllib.parse.quote(name),
                                    "content-type": ctype})
         d = r.json()
         print(f"worker upload {name} size={len(data)} recv_ms={d.get('recv_ms')} "
@@ -620,6 +620,7 @@ def worker():
         except Exception as e:
             traceback.print_exc()
             err = str(e)
+            _err = err
             if is_youtube(job.get("url", "")):
                 reply(job["chat_id"],
                       "تحميل يوتيوب واقف مؤقتاً عندي (الخدمة اللي بستخدمها وقعت).\n"
@@ -660,6 +661,7 @@ def handle_job(job):
     _t0 = time.time()
     files = []
     sent = 0
+    _err = ""
     try:
         JOBS_LOG.append({"url": url, "mode": mode, "stage": "start", "ts": time.time()})
         del JOBS_LOG[:-40]
@@ -807,7 +809,8 @@ def handle_job(job):
         try:
             if not sent:
                 JOBS_LOG.append({"url": url, "mode": mode, "stage": "no-file",
-                                 "secs": round(time.time() - _t0, 1), "ts": time.time()})
+                                 "secs": round(time.time() - _t0, 1), "ts": time.time(),
+                                 "err": str(_err)[:180]})
                 del JOBS_LOG[:-40]
         except Exception:
             pass
