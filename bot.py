@@ -677,10 +677,10 @@ def handle_job(job):
                 r = api_upload("sendAudio", "audio", f, chat_id=chat_id,
                                reply_to_message_id=msg_id)
             else:
+                # زر «جودة أعلى» متوقف مؤقتاً: تنزيل الستريمات المنفصلة من الاستضافة
+                # المجانية بطيء جداً (بيوصل لدقايق طويلة أو يعلّق). الكود موجود تحت
+                # (hq_job / youtube_hq) وجاهز لما نلاقي طريق أسرع.
                 kb = None
-                if is_youtube(url) and mode == "video" and len("hq|" + url) <= 64:
-                    kb = json.dumps({"inline_keyboard": [[
-                        {"text": "⬆️ جودة أعلى (480p)", "callback_data": "hq|" + url}]]})
                 r = api_upload("sendVideo", "video", f, chat_id=chat_id,
                                reply_to_message_id=msg_id, supports_streaming="true",
                                **({"reply_markup": kb} if kb else {}))
