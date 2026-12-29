@@ -680,7 +680,7 @@ def handle_job(job):
                 kb = None
                 if is_youtube(url) and mode == "video" and len("hq|" + url) <= 64:
                     kb = json.dumps({"inline_keyboard": [[
-                        {"text": "⬆️ جودة أعلى (720p)", "callback_data": "hq|" + url}]]})
+                        {"text": "⬆️ جودة أعلى (480p)", "callback_data": "hq|" + url}]]})
                 r = api_upload("sendVideo", "video", f, chat_id=chat_id,
                                reply_to_message_id=msg_id, supports_streaming="true",
                                **({"reply_markup": kb} if kb else {}))
@@ -818,6 +818,12 @@ def hq_job(url, chat_id, msg_id):
     except Exception as e:
         print("hq job exc:", e, flush=True)
         try:
+            JOBS_LOG.append({"url": url, "mode": "hq-exc", "err": f"{type(e).__name__}: {str(e)[:140]}",
+                             "secs": round(time.time() - t0, 1), "ts": time.time()})
+            del JOBS_LOG[:-40]
+        except Exception:
+            pass
+        try:
             reply(chat_id, "معلش، الجودة الأعلى فشلت دلوقتي. نسخة 360p اللي فوق زي ما هي.", msg_id)
         except Exception:
             pass
@@ -837,7 +843,7 @@ def handle_update(u):
         if mode == "hq":
             api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
             api("editMessageReplyMarkup", chat_id=chat_id, message_id=msg_id)
-            reply(chat_id, "بدأت أجيب الجودة الأعلى (720p) في الخلفية — بتاخد ٣-٦ دقايق. الفيديو الجديد هيوصلك لوحده.", msg_id)
+            reply(chat_id, "بدأت أجيب الجودة الأعلى (480p) في الخلفية — بتاخد دقيقة-تلاتة. الفيديو الجديد هيوصلك لوحده.", msg_id)
             threading.Thread(target=hq_job, args=(url, chat_id, msg_id), daemon=True).start()
             return
         api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
