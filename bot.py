@@ -301,7 +301,7 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
         pass
     title = re.sub(r"[^\w\- .]+", "_", title)[:60] or "youtube"
     if want == "audio":
-        raw = os.path.join(WORK, title + ".m4a")
+        raw = os.path.join(WORK, title + ".worker.m4a")
         try:
             with open(raw, "wb") as fh:
                 for ch in r.iter_content(262144):
@@ -309,7 +309,7 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
                         fh.write(ch)
         except Exception as e:
             return {"ok": False, "file": None, "err": f"worker dl: {e}"[:200]}
-        out = os.path.join(WORK, title + ".mp3")
+        out = os.path.join(WORK, title + ".worker.mp3")
         try:
             subprocess.run([FFMPEG, "-y", "-i", raw, "-vn", "-c:a", "libmp3lame",
                             "-q:a", "4", out], capture_output=True, timeout=1800)
@@ -323,7 +323,7 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
             return {"ok": True, "file": out, "err": ""}
         return {"ok": False, "file": None, "err": "audio convert failed"}
     ext = ".mp4" if "mp4" in ctype else ".webm"
-    dst = os.path.join(WORK, title + ext)
+    dst = os.path.join(WORK, f"{title}.{want}{ext}")
     try:
         with open(dst, "wb") as fh:
             for ch in r.iter_content(262144):
