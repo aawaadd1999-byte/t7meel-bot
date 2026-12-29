@@ -403,15 +403,25 @@ def download_video(url, progress_cb):
 
 
 def _mp3_from_file(src, title):
-    out = os.path.join(WORK, (title or "audio") + ".mp3")
+    """Extract the audio track. Remux only (no re-encode) so it is instant on a slow CPU."""
+    base = os.path.join(WORK, (title or "audio"))
+    m4a = base + ".m4a"
+    try:
+        subprocess.run([FFMPEG, "-y", "-i", src, "-vn", "-c:a", "copy", m4a],
+                       capture_output=True, timeout=600)
+    except Exception:
+        pass
+    if os.path.exists(m4a) and os.path.getsize(m4a) > 1024:
+        return {"ok": True, "file": m4a, "err": ""}
+    mp3 = base + ".mp3"
     try:
         subprocess.run([FFMPEG, "-y", "-i", src, "-vn", "-c:a", "libmp3lame",
-                        "-q:a", "4", out], capture_output=True, timeout=1800)
+                        "-q:a", "4", mp3], capture_output=True, timeout=1800)
     except Exception as e:
-        return {"ok": False, "file": None, "err": f"mp3: {e}"[:200]}
-    if os.path.exists(out) and os.path.getsize(out) > 1024:
-        return {"ok": True, "file": out, "err": ""}
-    return {"ok": False, "file": None, "err": "mp3 convert failed"}
+        return {"ok": False, "file": None, "err": f"audio: {e}"[:200]}
+    if os.path.exists(mp3) and os.path.getsize(mp3) > 1024:
+        return {"ok": True, "file": mp3, "err": ""}
+    return {"ok": False, "file": None, "err": "audio convert failed"}
 
 
 def download_audio(url, progress_cb):
