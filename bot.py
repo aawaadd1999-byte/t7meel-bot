@@ -283,7 +283,7 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
     """Download YouTube through our Cloudflare Worker, which reaches the API from its own IP."""
     want = mode if mode in ("audio", "vhq") else "video"
     try:
-        r = requests.post(YT_WORKER, json={"url": url, "mode": want}, timeout=timeout, stream=True)
+        r = requests.post(YT_WORKER, json={"url": url, "mode": want}, timeout=(20, 120), stream=True)
     except Exception as e:
         return {"ok": False, "file": None, "err": f"worker: {e}"[:200]}
     if r.status_code != 200:
@@ -294,6 +294,7 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
             return {"ok": False, "file": None, "err": str(r.json())[:200]}
         except Exception:
             return {"ok": False, "file": None, "err": "worker json error"}
+    deadline = time.time() + (240 if want == "video" else 420)
     title = r.headers.get("x-title") or "youtube"
     try:
         title = urllib.parse.unquote(title)
@@ -307,6 +308,8 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
                 for ch in r.iter_content(262144):
                     if ch:
                         fh.write(ch)
+                    if time.time() > deadline:
+                        raise TimeoutError("worker stream too slow")
         except Exception as e:
             return {"ok": False, "file": None, "err": f"worker dl: {e}"[:200]}
         out = os.path.join(WORK, title + ".worker.mp3")
@@ -329,6 +332,8 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
             for ch in r.iter_content(262144):
                 if ch:
                     fh.write(ch)
+                if time.time() > deadline:
+                    raise TimeoutError("worker stream too slow")
     except Exception as e:
         return {"ok": False, "file": None, "err": f"worker dl: {e}"[:200]}
     if os.path.exists(dst) and os.path.getsize(dst) > 1024:
@@ -577,6 +582,12 @@ def queue_youtube_job(job):
 def handle_job(job):
     url, mode = job["url"], job["mode"]
     chat_id, msg_id = job["chat_id"], job["msg_id"]
+    _t0 = time.time()
+    try:
+        JOBS_LOG.append({"url": url, "mode": mode, "stage": "start", "ts": time.time()})
+        del JOBS_LOG[:-40]
+    except Exception:
+        pass
 
     if is_youtube(url) and not os.environ.get("CLIPTO_FIRST", "1") == "1":
         if helper_alive():
@@ -694,6 +705,13 @@ def handle_job(job):
         if not sent:
             reply(chat_id, "مقدرتش أطلع ملف من اللينك ده.", msg_id)
     finally:
+        try:
+            if not sent:
+                JOBS_LOG.append({"url": url, "mode": mode, "stage": "no-file",
+                                 "secs": round(time.time() - _t0, 1), "ts": time.time()})
+                del JOBS_LOG[:-40]
+        except Exception:
+            pass
         for f in files:
             if f and os.path.exists(f):
                 try:
