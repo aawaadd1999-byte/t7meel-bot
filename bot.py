@@ -365,7 +365,7 @@ def youtube_hq(url, progress_cb):
 
 
 def download_video(url, progress_cb):
-    if is_youtube(url):
+    if is_youtube(url) and os.environ.get("YT_HQ", "0") == "1":
         hq = youtube_hq(url, progress_cb)
         if hq.get("ok") and os.path.getsize(hq["file"]) <= MAX_UPLOAD:
             return {"ok": True, "file": hq["file"], "err": "", "duration": None}
@@ -377,6 +377,7 @@ def download_video(url, progress_cb):
             print("hq too big, falling back", flush=True)
         else:
             print("hq failed:", hq.get("err"), flush=True)
+    if is_youtube(url):
         w = youtube_via_worker(url, "video", progress_cb)
         if w.get("ok"):
             return {"ok": True, "file": w["file"], "err": "", "duration": None}
