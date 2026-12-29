@@ -754,6 +754,7 @@ def self_test():
             print(f"SELFTEST EXC {u} {e}", flush=True)
 
 JOBS_LOG = []
+KA = {"n": 0, "ts": 0.0}
 
 # ---------------------------------------------------------------- handlers
 WELCOME = (
@@ -961,6 +962,16 @@ class Health(BaseHTTPRequestHandler):
             body = json.dumps(out, ensure_ascii=False).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/ka"):
+            KA["n"] += 1
+            KA["ts"] = time.time()
+            body = json.dumps({"count": KA["n"], "ts": KA["ts"]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
