@@ -341,7 +341,8 @@ def youtube_hq(url, progress_cb):
     v = youtube_via_worker(url, "vhq", progress_cb, timeout=600)
     if not v.get("ok"):
         return {"ok": False, "err": v.get("err")}
-    a = youtube_via_worker(url, "audio", progress_cb, timeout=600)
+    # audio source: the progressive 360p file (fast, one call, already contains audio)
+    a = youtube_via_worker(url, "video", progress_cb, timeout=300)
     if not a.get("ok"):
         try:
             os.remove(v["file"])
@@ -352,7 +353,8 @@ def youtube_hq(url, progress_cb):
     out = base + ".hq.mp4"
     try:
         subprocess.run([FFMPEG, "-y", "-i", v["file"], "-i", a["file"],
-                        "-c", "copy", "-movflags", "+faststart", out],
+                        "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                        "-movflags", "+faststart", out],
                        capture_output=True, timeout=1800)
     except Exception as e:
         print("hq merge failed:", e, flush=True)
