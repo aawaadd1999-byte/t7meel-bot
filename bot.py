@@ -295,6 +295,10 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
         except Exception:
             return {"ok": False, "file": None, "err": "worker json error"}
     deadline = time.time() + (240 if want == "video" else 420)
+    try:
+        expected = int(r.headers.get("x-size") or 0)
+    except Exception:
+        expected = 0
     title = r.headers.get("x-title") or "youtube"
     try:
         title = urllib.parse.unquote(title)
@@ -328,10 +332,14 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
     ext = ".mp4" if "mp4" in ctype else ".webm"
     dst = os.path.join(WORK, f"{title}.{want}{ext}")
     try:
+        done = 0
         with open(dst, "wb") as fh:
             for ch in r.iter_content(262144):
                 if ch:
                     fh.write(ch)
+                    done += len(ch)
+                    if progress_cb and expected:
+                        progress_cb(min(99.0, done * 100.0 / expected))
                 if time.time() > deadline:
                     raise TimeoutError("worker stream too slow")
     except Exception as e:
@@ -703,10 +711,16 @@ def handle_job(job):
             JOBS_LOG.append({"url": url, "mode": mode,
                              "files": [os.path.basename(f) for f in files if f],
                              "size": sum(os.path.getsize(f) for f in files if f and os.path.exists(f)),
-                             "ts": time.time()})
+                             "dl_secs": round(t_up - _t0, 1), "ts": time.time()})
             del JOBS_LOG[:-40]
         except Exception:
             pass
+        try:
+            api("editMessageText", chat_id=chat_id, message_id=status_id,
+                text="⏳ برفع الملف لتليجرام...")
+        except Exception:
+            pass
+        t_up = time.time()
         sent = 0
         for f in files:
             if not f or not os.path.exists(f):
@@ -739,6 +753,13 @@ def handle_job(job):
                 sent += 1
             else:
                 reply(chat_id, f"وصل الملف بس مش قدر يتبعت: {r.get('description', '')[:200]}", msg_id)
+        try:
+            JOBS_LOG.append({"url": url, "mode": mode, "stage": "sent", "sent": sent,
+                             "dl_secs": round(t_up - _t0, 1), "up_secs": round(time.time() - t_up, 1),
+                             "total": round(time.time() - _t0, 1), "ts": time.time()})
+            del JOBS_LOG[:-40]
+        except Exception:
+            pass
         if not sent:
             reply(chat_id, "مقدرتش أطلع ملف من اللينك ده.", msg_id)
     finally:
