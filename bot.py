@@ -956,7 +956,21 @@ class Health(BaseHTTPRequestHandler):
                    "mode": (q.get("mode") or ["video"])[0],
                    "chat_id": int((q.get("chat_id") or ["0"])[0] or 0),
                    "msg_id": int((q.get("msg_id") or ["0"])[0] or 0)}
-            if job["mode"] == "hq":
+            if job["mode"] == "vhq":
+                def _probe_vhq(u=job["url"]):
+                    t0 = time.time()
+                    r = youtube_via_worker(u, "vhq", None, timeout=600)
+                    sz = os.path.getsize(r["file"]) if r.get("ok") and r.get("file") and os.path.exists(r["file"]) else 0
+                    try:
+                        if r.get("file") and os.path.exists(r["file"]):
+                            os.remove(r["file"])
+                    except OSError:
+                        pass
+                    JOBS_LOG.append({"url": u, "mode": "vhq-probe", "size": sz,
+                                     "err": str(r.get("err"))[:120],
+                                     "secs": round(time.time() - t0, 1), "ts": time.time()})
+                threading.Thread(target=_probe_vhq, daemon=True).start()
+            elif job["mode"] == "hq":
                 threading.Thread(target=hq_job, args=(job["url"], job["chat_id"], job["msg_id"]),
                                  daemon=True).start()
             else:
