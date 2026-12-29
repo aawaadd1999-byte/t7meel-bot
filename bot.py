@@ -338,10 +338,10 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
 
 def youtube_hq(url, progress_cb):
     """High quality: video-only stream + audio stream, merged locally with ffmpeg."""
-    v = youtube_via_worker(url, "vhq", progress_cb, timeout=90)
+    v = youtube_via_worker(url, "vhq", progress_cb, timeout=600)
     if not v.get("ok"):
         return {"ok": False, "err": v.get("err")}
-    a = youtube_via_worker(url, "audio", progress_cb, timeout=90)
+    a = youtube_via_worker(url, "audio", progress_cb, timeout=600)
     if not a.get("ok"):
         try:
             os.remove(v["file"])
@@ -649,8 +649,13 @@ def handle_job(job):
                 r = api_upload("sendAudio", "audio", f, chat_id=chat_id,
                                reply_to_message_id=msg_id)
             else:
+                kb = None
+                if is_youtube(url) and mode == "video" and len("hq|" + url) <= 64:
+                    kb = json.dumps({"inline_keyboard": [[
+                        {"text": "⬆️ جودة أعلى (720p)", "callback_data": "hq|" + url}]]})
                 r = api_upload("sendVideo", "video", f, chat_id=chat_id,
-                               reply_to_message_id=msg_id, supports_streaming="true")
+                               reply_to_message_id=msg_id, supports_streaming="true",
+                               **({"reply_markup": kb} if kb else {}))
                 if not r.get("ok"):
                     r = api_upload("sendDocument", "document", f, chat_id=chat_id,
                                    reply_to_message_id=msg_id)
@@ -743,6 +748,46 @@ HELP = (
 )
 
 
+def hq_job(url, chat_id, msg_id):
+    """Download a higher-quality YouTube copy in the background and send it."""
+    try:
+        r = youtube_hq(url, lambda p: None)
+        if not r.get("ok"):
+            print("hq job failed:", r.get("err"), flush=True)
+            reply(chat_id, "معلش، الجودة الأعلى فشلت دلوقتي. نسخة 360p اللي فوق زي ما هي.", msg_id)
+            return
+        f = r["file"]
+        size = os.path.getsize(f)
+        if size > MAX_UPLOAD:
+            reply(chat_id, "الجودة الأعلى حجمها أكبر من حد تليجرام (50 ميجا)، سبتلك نسخة 360p.", msg_id)
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+            return
+        try:
+            JOBS_LOG.append({"url": url, "mode": "hq", "files": [os.path.basename(f)],
+                             "size": size, "ts": time.time()})
+            del JOBS_LOG[:-40]
+        except Exception:
+            pass
+        resp = api_upload("sendVideo", "video", f, chat_id=chat_id,
+                          reply_to_message_id=msg_id, supports_streaming="true")
+        if not resp.get("ok"):
+            api_upload("sendDocument", "document", f, chat_id=chat_id,
+                       reply_to_message_id=msg_id)
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+    except Exception as e:
+        print("hq job exc:", e, flush=True)
+        try:
+            reply(chat_id, "معلش، الجودة الأعلى فشلت دلوقتي. نسخة 360p اللي فوق زي ما هي.", msg_id)
+        except Exception:
+            pass
+
+
 def handle_update(u):
     if "callback_query" in u:
         cq = u["callback_query"]
@@ -751,10 +796,17 @@ def handle_update(u):
         if uid not in ALLOWED:
             api("answerCallbackQuery", callback_query_id=cq["id"], text="البوت ده خاص.")
             return
-        api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
         mode, _, url = data.partition("|")
-        api("editMessageReplyMarkup", chat_id=cq["message"]["chat"]["id"],
-            message_id=cq["message"]["message_id"])
+        chat_id = cq["message"]["chat"]["id"]
+        msg_id = cq["message"]["message_id"]
+        if mode == "hq":
+            api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
+            api("editMessageReplyMarkup", chat_id=chat_id, message_id=msg_id)
+            reply(chat_id, "بدأت أجيب الجودة الأعلى (720p) — هتاخد دقيقتين-تلاتة.", msg_id)
+            threading.Thread(target=hq_job, args=(url, chat_id, msg_id), daemon=True).start()
+            return
+        api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
+        api("editMessageReplyMarkup", chat_id=chat_id, message_id=msg_id)
         global JOB_ID
         JOB_ID += 1
         JOBS.put({"url": url, "mode": mode, "chat_id": cq["message"]["chat"]["id"],
@@ -895,7 +947,11 @@ class Health(BaseHTTPRequestHandler):
                    "mode": (q.get("mode") or ["video"])[0],
                    "chat_id": int((q.get("chat_id") or ["0"])[0] or 0),
                    "msg_id": int((q.get("msg_id") or ["0"])[0] or 0)}
-            threading.Thread(target=handle_job, args=(job,), daemon=True).start()
+            if job["mode"] == "hq":
+                threading.Thread(target=hq_job, args=(job["url"], job["chat_id"], job["msg_id"]),
+                                 daemon=True).start()
+            else:
+                threading.Thread(target=handle_job, args=(job,), daemon=True).start()
             body = json.dumps({"started": True, "job": job}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
