@@ -811,7 +811,7 @@ def handle_update(u):
         if mode == "hq":
             api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
             api("editMessageReplyMarkup", chat_id=chat_id, message_id=msg_id)
-            reply(chat_id, "بدأت أجيب الجودة الأعلى (720p) — هتاخد دقيقتين-تلاتة.", msg_id)
+            reply(chat_id, "بدأت أجيب الجودة الأعلى (720p) في الخلفية — بتاخد ٣-٦ دقايق. الفيديو الجديد هيوصلك لوحده.", msg_id)
             threading.Thread(target=hq_job, args=(url, chat_id, msg_id), daemon=True).start()
             return
         api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
