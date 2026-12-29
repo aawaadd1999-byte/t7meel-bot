@@ -73,6 +73,34 @@ def api(method, **params):
         return {"ok": False, "description": r.text[:300]}
 
 
+def upload_via_worker(path, chat_id, kind="video"):
+    """Upload through the Cloudflare Worker (its network is much faster than Render's)."""
+    name = os.path.basename(path)
+    ctype = "video/mp4"
+    low = name.lower()
+    if low.endswith((".mp3", ".m4a", ".opus", ".ogg")):
+        ctype = "audio/mp4"
+    elif low.endswith((".jpg", ".jpeg", ".png", ".webp")):
+        ctype = "image/jpeg"
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except Exception as e:
+        return {"ok": False, "description": f"read: {e}"}
+    try:
+        r = requests.post(YT_WORKER.rstrip("/") + "/upload", data=data, timeout=900,
+                          headers={"x-bot-token": BOT_TOKEN, "x-chat-id": str(chat_id),
+                                   "x-kind": kind, "x-filename": name,
+                                   "content-type": ctype})
+        d = r.json()
+        print(f"worker upload {name} size={len(data)} recv_ms={d.get('recv_ms')} "
+              f"send_ms={d.get('send_ms')} ok={d.get('ok')}", flush=True)
+        return d
+    except Exception as e:
+        print("worker upload failed:", e, flush=True)
+        return {"ok": False, "description": str(e)[:200]}
+
+
 def api_upload(method, field, path, **params):
     """Multipart upload of one file."""
     with open(path, "rb") as fh:
@@ -734,7 +762,16 @@ def handle_job(job):
                                f"جرّب الصوت بس: /start ثم اللينك واختار «صوت».", msg_id)
                 continue
             low = f.lower()
-            if low.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")):
+            kind = ("photo" if low.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
+                    else "audio" if low.endswith((".mp3", ".m4a", ".opus", ".ogg", ".flac", ".wav"))
+                    else "video")
+            if size > 1500000:
+                wr = upload_via_worker(f, chat_id, kind)
+                if wr.get("ok"):
+                    sent += 1
+                    continue
+                print("falling back to direct upload:", wr.get("description"), flush=True)
+            if kind == "photo":
                 r = api_upload("sendPhoto", "photo", f, chat_id=chat_id,
                                reply_to_message_id=msg_id)
             elif low.endswith((".mp3", ".m4a", ".opus", ".ogg", ".flac", ".wav")):
