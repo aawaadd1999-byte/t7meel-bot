@@ -309,7 +309,7 @@ def youtube_via_clipto(url, mode, progress_cb=None):
 # ---------------------------------------------------------------- cloudflare worker (youtube)
 def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
     """Download YouTube through our Cloudflare Worker, which reaches the API from its own IP."""
-    want = mode if mode in ("audio", "vhq") else "video"
+    want = mode if mode in ("audio", "audio_low", "vhq") else "video"
     try:
         r = requests.post(YT_WORKER, json={"url": url, "mode": want}, timeout=(20, 120), stream=True)
     except Exception as e:
@@ -455,7 +455,9 @@ def download_video(url, progress_cb):
             return {"ok": True, "file": w["file"], "err": "", "duration": None}
         if w.get("ok"):
             # video-only stream (the video has no progressive version): add the audio track
-            a = youtube_via_worker(url, "audio", progress_cb)
+            a = youtube_via_worker(url, "audio_low", progress_cb) or {}
+            if not a.get("ok"):
+                a = youtube_via_worker(url, "audio", progress_cb)
             if a.get("ok"):
                 out = w["file"] + ".merged.mp4"
                 try:
