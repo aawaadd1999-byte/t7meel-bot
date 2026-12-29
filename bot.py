@@ -47,6 +47,14 @@ PORT = int(os.environ.get("PORT", "7860"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "2"))
 HELPER_SECRET = os.environ.get("HELPER_SECRET", "").strip()
 HELPER = {"ts": 0.0}
+# --- external services (change here only) -------------------------------
+# YouTube download goes through our own Cloudflare Worker first, then the
+# public clipto API directly, then the PC helper, then a user-facing message.
+# Both are third-party services and can change or go down at any time.
+YT_WORKER = os.environ.get("YT_WORKER", "https://t7meel-yt.aawaadd1999.workers.dev/").strip()
+CLIPTO_API = os.environ.get("CLIPTO_API", "https://www.clipto.com/api/youtube").strip()
+CLIPTO_ON = os.environ.get("CLIPTO", "1") == "1"
+YT_HQ_ON = os.environ.get("YT_HQ", "0") == "1"
 JOBS_YT = []
 INFLIGHT = {}
 JOB_SEQ = {"n": 0}
@@ -176,9 +184,6 @@ SMALL_VIDEO_SELECTOR = "bv*[height<=360]+ba/b[height<=360]/worst"
 
 
 # ---------------------------------------------------------------- clipto (free public API)
-CLIPTO_API = "https://www.clipto.com/api/youtube"
-
-
 def _clipto_media(url):
     r = requests.post(CLIPTO_API, json={"url": url},
                       headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json",
@@ -274,9 +279,6 @@ def youtube_via_clipto(url, mode, progress_cb=None):
 
 
 # ---------------------------------------------------------------- cloudflare worker (youtube)
-YT_WORKER = os.environ.get("YT_WORKER", "https://t7meel-yt.aawaadd1999.workers.dev/")
-
-
 def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
     """Download YouTube through our Cloudflare Worker, which reaches the API from its own IP."""
     want = mode if mode in ("audio", "vhq") else "video"
@@ -365,7 +367,7 @@ def youtube_hq(url, progress_cb):
 
 
 def download_video(url, progress_cb):
-    if is_youtube(url) and os.environ.get("YT_HQ", "0") == "1":
+    if is_youtube(url) and YT_HQ_ON:
         hq = youtube_hq(url, progress_cb)
         if hq.get("ok") and os.path.getsize(hq["file"]) <= MAX_UPLOAD:
             return {"ok": True, "file": hq["file"], "err": "", "duration": None}
@@ -382,7 +384,7 @@ def download_video(url, progress_cb):
         if w.get("ok"):
             return {"ok": True, "file": w["file"], "err": "", "duration": None}
         print("worker video failed:", w.get("err"), flush=True)
-    if is_youtube(url) and os.environ.get("CLIPTO", "1") == "1":
+    if is_youtube(url) and CLIPTO_ON:
         c = youtube_via_clipto(url, "video", progress_cb)
         if c.get("ok"):
             return {"ok": True, "file": c["file"], "err": "", "duration": None}
@@ -441,7 +443,7 @@ def download_audio(url, progress_cb):
         if w.get("ok"):
             return {"ok": True, "file": w["file"], "err": ""}
         print("worker audio failed:", w.get("err"), flush=True)
-    if is_youtube(url) and os.environ.get("CLIPTO", "1") == "1":
+    if is_youtube(url) and CLIPTO_ON:
         c = youtube_via_clipto(url, "audio", progress_cb)
         if c.get("ok"):
             return {"ok": True, "file": c["file"], "err": ""}
@@ -512,8 +514,9 @@ def worker():
             err = str(e)
             if is_youtube(job.get("url", "")):
                 reply(job["chat_id"],
-                      "يوتيوب رفض التحميل من السيرفر دلوقتي. جرّب تاني بعد دقيقة، "
-                      "ولو كرر معاك قوللي.", job["msg_id"])
+                      "تحميل يوتيوب واقف مؤقتاً عندي (الخدمة اللي بستخدمها وقعت).\n"
+                      "هحاول تاني لوحدي، ولو لسه واقف ابعت اللينك بعد نص ساعة.",
+                      job["msg_id"])
             elif any(k in err for k in ("Sign in to confirm", "not a bot", "player response")):
                 reply(job["chat_id"],
                       "يوتيوب رفض الطلب من السيرفر دلوقتي (حماية البوتات). جرّب تاني بعد دقيقة، "
