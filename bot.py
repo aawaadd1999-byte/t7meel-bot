@@ -337,7 +337,8 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
     except Exception as e:
         return {"ok": False, "file": None, "err": f"worker dl: {e}"[:200]}
     if os.path.exists(dst) and os.path.getsize(dst) > 1024:
-        return {"ok": True, "file": dst, "err": ""}
+        return {"ok": True, "file": dst, "err": "",
+                "has_audio": (r.headers.get("x-has-audio") or "1") == "1"}
     return {"ok": False, "file": None, "err": "empty media"}
 
 
@@ -414,9 +415,35 @@ def download_video(url, progress_cb):
             print("hq failed:", hq.get("err"), flush=True)
     if is_youtube(url):
         w = youtube_via_worker(url, "video", progress_cb)
-        if w.get("ok"):
+        if w.get("ok") and w.get("has_audio", True):
             return {"ok": True, "file": w["file"], "err": "", "duration": None}
-        print("worker video failed:", w.get("err"), flush=True)
+        if w.get("ok"):
+            # video-only stream (the video has no progressive version): add the audio track
+            a = youtube_via_worker(url, "audio", progress_cb)
+            if a.get("ok"):
+                out = w["file"] + ".merged.mp4"
+                try:
+                    subprocess.run([FFMPEG, "-y", "-i", w["file"], "-i", a["file"],
+                                    "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                                    "-movflags", "+faststart", out],
+                                   capture_output=True, timeout=900)
+                except Exception as e:
+                    print("merge failed:", e, flush=True)
+                for p2 in (w["file"], a["file"]):
+                    try:
+                        os.remove(p2)
+                    except OSError:
+                        pass
+                if os.path.exists(out) and os.path.getsize(out) > 1024:
+                    return {"ok": True, "file": out, "err": "", "duration": None}
+            else:
+                print("worker audio failed for merge:", a.get("err"), flush=True)
+            try:
+                os.remove(w["file"])
+            except OSError:
+                pass
+        else:
+            print("worker video failed:", w.get("err"), flush=True)
     if is_youtube(url) and CLIPTO_ON:
         c = youtube_via_clipto(url, "video", progress_cb)
         if c.get("ok"):
@@ -461,9 +488,19 @@ def _mp3_from_file(src, title):
 
 def download_audio(url, progress_cb):
     if is_youtube(url):
-        # fastest reliable route: pull the progressive mp4 (fast) and extract its audio
+        a0 = youtube_via_worker(url, "audio", progress_cb)
+        if a0.get("ok"):
+            title = re.sub(r"[^\w\- .]+", "_", os.path.splitext(os.path.basename(a0["file"]))[0])[:60]
+            r0 = _mp3_from_file(a0["file"], title)
+            try:
+                os.remove(a0["file"])
+            except OSError:
+                pass
+            if r0.get("ok"):
+                return r0
+        # fallback: pull the progressive mp4 and extract its audio
         v = youtube_via_worker(url, "video", progress_cb)
-        if v.get("ok"):
+        if v.get("ok") and v.get("has_audio", True):
             title = re.sub(r"[^\w\- .]+", "_", os.path.splitext(os.path.basename(v["file"]))[0])[:60]
             r = _mp3_from_file(v["file"], title)
             try:
