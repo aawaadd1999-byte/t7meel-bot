@@ -750,10 +750,17 @@ HELP = (
 
 def hq_job(url, chat_id, msg_id):
     """Download a higher-quality YouTube copy in the background and send it."""
+    t0 = time.time()
     try:
         r = youtube_hq(url, lambda p: None)
         if not r.get("ok"):
             print("hq job failed:", r.get("err"), flush=True)
+            try:
+                JOBS_LOG.append({"url": url, "mode": "hq-fail", "err": str(r.get("err"))[:160],
+                                 "secs": round(time.time() - t0, 1), "ts": time.time()})
+                del JOBS_LOG[:-40]
+            except Exception:
+                pass
             reply(chat_id, "معلش، الجودة الأعلى فشلت دلوقتي. نسخة 360p اللي فوق زي ما هي.", msg_id)
             return
         f = r["file"]
@@ -767,7 +774,7 @@ def hq_job(url, chat_id, msg_id):
             return
         try:
             JOBS_LOG.append({"url": url, "mode": "hq", "files": [os.path.basename(f)],
-                             "size": size, "ts": time.time()})
+                             "size": size, "secs": round(time.time() - t0, 1), "ts": time.time()})
             del JOBS_LOG[:-40]
         except Exception:
             pass
