@@ -334,8 +334,49 @@ def youtube_via_worker(url, mode, progress_cb=None):
     return {"ok": False, "file": None, "err": "empty media"}
 
 
+def youtube_hq(url, progress_cb):
+    """High quality: video-only stream + audio stream, merged locally with ffmpeg."""
+    v = youtube_via_worker(url, "vhq", progress_cb)
+    if not v.get("ok"):
+        return {"ok": False, "err": v.get("err")}
+    a = youtube_via_worker(url, "audio", progress_cb)
+    if not a.get("ok"):
+        try:
+            os.remove(v["file"])
+        except OSError:
+            pass
+        return {"ok": False, "err": a.get("err")}
+    base = os.path.splitext(v["file"])[0]
+    out = base + ".hq.mp4"
+    try:
+        subprocess.run([FFMPEG, "-y", "-i", v["file"], "-i", a["file"],
+                        "-c", "copy", "-movflags", "+faststart", out],
+                       capture_output=True, timeout=1800)
+    except Exception as e:
+        print("hq merge failed:", e, flush=True)
+    for p in (v["file"], a["file"]):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    if os.path.exists(out) and os.path.getsize(out) > 1024:
+        return {"ok": True, "file": out, "err": ""}
+    return {"ok": False, "err": "merge failed"}
+
+
 def download_video(url, progress_cb):
     if is_youtube(url):
+        hq = youtube_hq(url, progress_cb)
+        if hq.get("ok") and os.path.getsize(hq["file"]) <= MAX_UPLOAD:
+            return {"ok": True, "file": hq["file"], "err": "", "duration": None}
+        if hq.get("ok"):
+            try:
+                os.remove(hq["file"])
+            except OSError:
+                pass
+            print("hq too big, falling back", flush=True)
+        else:
+            print("hq failed:", hq.get("err"), flush=True)
         w = youtube_via_worker(url, "video", progress_cb)
         if w.get("ok"):
             return {"ok": True, "file": w["file"], "err": "", "duration": None}
