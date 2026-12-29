@@ -277,11 +277,11 @@ def youtube_via_clipto(url, mode, progress_cb=None):
 YT_WORKER = os.environ.get("YT_WORKER", "https://t7meel-yt.aawaadd1999.workers.dev/")
 
 
-def youtube_via_worker(url, mode, progress_cb=None):
+def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
     """Download YouTube through our Cloudflare Worker, which reaches the API from its own IP."""
-    want = "audio" if mode == "audio" else "video"
+    want = mode if mode in ("audio", "vhq") else "video"
     try:
-        r = requests.post(YT_WORKER, json={"url": url, "mode": want}, timeout=900, stream=True)
+        r = requests.post(YT_WORKER, json={"url": url, "mode": want}, timeout=timeout, stream=True)
     except Exception as e:
         return {"ok": False, "file": None, "err": f"worker: {e}"[:200]}
     if r.status_code != 200:
@@ -336,10 +336,10 @@ def youtube_via_worker(url, mode, progress_cb=None):
 
 def youtube_hq(url, progress_cb):
     """High quality: video-only stream + audio stream, merged locally with ffmpeg."""
-    v = youtube_via_worker(url, "vhq", progress_cb)
+    v = youtube_via_worker(url, "vhq", progress_cb, timeout=90)
     if not v.get("ok"):
         return {"ok": False, "err": v.get("err")}
-    a = youtube_via_worker(url, "audio", progress_cb)
+    a = youtube_via_worker(url, "audio", progress_cb, timeout=90)
     if not a.get("ok"):
         try:
             os.remove(v["file"])
