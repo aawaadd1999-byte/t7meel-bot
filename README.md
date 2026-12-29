@@ -15,3 +15,32 @@ python3 bot.py
 - `COOKIES_FILE`: ملف كوكيز يوتيوب (اختياري، لو يوتيوب طلب تسجيل دخول).
 - `POT_URL`: عنوان سيرفر PO token (افتراضي 127.0.0.1:4416).
 - `PORT`: بورت سيرفر الصحة (للاستضافة).
+
+## يوتيوب: المعمارية الحالية
+يوتيوب بيحجب IP بتاع Render، فالمسار بقى:
+
+1. **Cloudflare Worker** (`worker.js`، منشور على `https://t7meel-yt.aawaadd1999.workers.dev/`): بيستدعي `clipto.com` من IP بتاع Cloudflare، بينزّل الميديا بنفسه (روابط googlevideo مقيّدة بالـIP)، ويرجّعها bytes للبوت.
+   - `{"url": "...", "mode": "video"}` → الستريم المدمج 360p (itag 18) — الأسرع (~4 ثواني).
+   - `{"url": "...", "mode": "vhq"}` → أعلى h264 منفصل تحت 42 ميجا (غالباً 720p itag 136) — بطيء (~110 ثانية+).
+   - `{"url": "...", "mode": "audio"}` → أفضل صوت m4a — بطيء.
+   - `{"url": "...", "mode": "vhq", "meta": true}` → معلومات بس من غير تنزيل.
+2. البوت: worker → clipto مباشرة → هيلبر الكمبيوتر (لو شغال) → رسالة واضحة للمستخدم.
+
+زرار «⬆️ جودة أعلى (720p)» تحت كل فيديو يوتيوب: بينزّل 720p في الخلفية، وبياخد الصوت من ملف الـ360p نفسه، ويدمجهم بـ `ffmpeg -map 0:v:0 -map 1:a:0 -c copy` (من غير إعادة ترميز).
+
+### نشر الوركر
+```
+curl -X PUT "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/workers/scripts/t7meel-yt" \
+  -H "Authorization: Bearer <TOKEN>" \
+  -F 'metadata={"main_module":"worker.js"};type=application/json' \
+  -F 'worker.js=@worker.js;type=application/javascript+module'
+```
+التوكن المحدود (Workers Scripts فقط) محفوظ في الـvault باسم `cloudflare-worker-token`، أو اعمله من داشبورد Cloudflare.
+
+### متغيرات يوتيوب
+- `YT_WORKER`: عنوان الوركر (افتراضي اللي فوق).
+- `CLIPTO_API`: عنوان clipto (افتراضي `https://www.clipto.com/api/youtube`).
+- `CLIPTO`: `0` يقفل مسار clipto المباشر.
+- `YT_HQ`: `1` يخلي الفيديو العادي يجرب 720p الأول (افتراضي `0`).
+
+**ملاحظة:** clipto خدمة خارجية مجانية وممكن تتغير أو تقف في أي وقت. لو وقفت: البوت بيرجع للهيلبر أو بيقول للمستخدم إن يوتيوب واقف مؤقتاً. الحل الدائم وقتها: بروكسي مدفوع أو سيرفر Bot API محلي.
