@@ -628,6 +628,8 @@ def handle_job(job):
     url, mode = job["url"], job["mode"]
     chat_id, msg_id = job["chat_id"], job["msg_id"]
     _t0 = time.time()
+    files = []
+    sent = 0
     try:
         JOBS_LOG.append({"url": url, "mode": mode, "stage": "start", "ts": time.time()})
         del JOBS_LOG[:-40]
