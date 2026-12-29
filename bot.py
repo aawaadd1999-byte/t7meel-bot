@@ -545,6 +545,14 @@ def handle_job(job):
                 files = [path]
 
         api("deleteMessage", chat_id=chat_id, message_id=status_id)
+        try:
+            JOBS_LOG.append({"url": url, "mode": mode,
+                             "files": [os.path.basename(f) for f in files if f],
+                             "size": sum(os.path.getsize(f) for f in files if f and os.path.exists(f)),
+                             "ts": time.time()})
+            del JOBS_LOG[:-40]
+        except Exception:
+            pass
         sent = 0
         for f in files:
             if not f or not os.path.exists(f):
@@ -633,6 +641,8 @@ def self_test():
                 print(f"SELFTEST FAIL {u} secs={dt:.1f} err={r.get('err')}", flush=True)
         except Exception as e:
             print(f"SELFTEST EXC {u} {e}", flush=True)
+
+JOBS_LOG = []
 
 # ---------------------------------------------------------------- handlers
 WELCOME = (
@@ -778,6 +788,19 @@ class Health(BaseHTTPRequestHandler):
             except Exception as e:
                 out["error"] = f"{type(e).__name__}: {str(e)[:160]}"
             body = json.dumps(out, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/last"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if HELPER_SECRET and (q.get("secret") or [""])[0] != HELPER_SECRET:
+                self.send_response(403)
+                self.end_headers()
+                return
+            body = json.dumps({"jobs": JOBS_LOG[-10:]}, ensure_ascii=False).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
