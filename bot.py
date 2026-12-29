@@ -360,8 +360,31 @@ def download_video(url, progress_cb):
     return res
 
 
+def _mp3_from_file(src, title):
+    out = os.path.join(WORK, (title or "audio") + ".mp3")
+    try:
+        subprocess.run([FFMPEG, "-y", "-i", src, "-vn", "-c:a", "libmp3lame",
+                        "-q:a", "4", out], capture_output=True, timeout=1800)
+    except Exception as e:
+        return {"ok": False, "file": None, "err": f"mp3: {e}"[:200]}
+    if os.path.exists(out) and os.path.getsize(out) > 1024:
+        return {"ok": True, "file": out, "err": ""}
+    return {"ok": False, "file": None, "err": "mp3 convert failed"}
+
+
 def download_audio(url, progress_cb):
     if is_youtube(url):
+        # fastest reliable route: pull the progressive mp4 (fast) and extract its audio
+        v = youtube_via_worker(url, "video", progress_cb)
+        if v.get("ok"):
+            title = re.sub(r"[^\w\- .]+", "_", os.path.splitext(os.path.basename(v["file"]))[0])[:60]
+            r = _mp3_from_file(v["file"], title)
+            try:
+                os.remove(v["file"])
+            except OSError:
+                pass
+            if r.get("ok"):
+                return r
         w = youtube_via_worker(url, "audio", progress_cb)
         if w.get("ok"):
             return {"ok": True, "file": w["file"], "err": ""}
