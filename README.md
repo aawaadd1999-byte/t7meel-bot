@@ -44,3 +44,14 @@ curl -X PUT "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/workers/
 - `YT_HQ`: `1` يخلي الفيديو العادي يجرب 720p الأول (افتراضي `0`).
 
 **ملاحظة:** clipto خدمة خارجية مجانية وممكن تتغير أو تقف في أي وقت. لو وقفت: البوت بيرجع للهيلبر أو بيقول للمستخدم إن يوتيوب واقف مؤقتاً. الحل الدائم وقتها: بروكسي مدفوع أو سيرفر Bot API محلي.
+
+## إبقاء البوت صاحي (Keep-alive)
+Render المجاني بينيم الخدمة بعد ~١٥ دقيقة من غير طلبات داخلية، وساعتها رسايل تليجرام مش بتتوصل. GitHub Actions cron مش مضمون (شغّل مرتين في ساعات).
+
+الحل: وركر تاني `ping.js` (اسمه `t7meel-ping`) عليه cron كل ٥ دقايق بيضرب `https://t7meel-bot.onrender.com/ka`. الـ`/ka` بيرجّع عدّاد، فتقدر تتأكد إن الـcron شغال: `curl https://t7meel-bot.onrender.com/ka`.
+
+```
+curl -X PUT "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/workers/scripts/t7meel-ping/schedules" \
+  -H "Authorization: Bearer <TOKEN>" -H 'content-type: application/json' \
+  -d '[{"cron":"*/5 * * * *"}]'
+```
