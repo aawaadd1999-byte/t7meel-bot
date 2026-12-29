@@ -336,9 +336,35 @@ def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
     return {"ok": False, "file": None, "err": "empty media"}
 
 
+def _worker_meta(url, mode="vhq"):
+    """Ask the worker what it would send (size + itag) without downloading."""
+    try:
+        r = requests.post(YT_WORKER, json={"url": url, "mode": mode, "meta": True}, timeout=90)
+        d = r.json()
+        return d if d.get("ok") else {}
+    except Exception:
+        return {}
+
+
 def youtube_hq(url, progress_cb):
     """High quality: video-only stream + audio stream, merged locally with ffmpeg."""
+    meta = _worker_meta(url, "vhq")
+    want = int(meta.get("size") or 0)
     v = youtube_via_worker(url, "vhq", progress_cb, timeout=600)
+    if v.get("ok") and want and os.path.getsize(v["file"]) < want * 0.98:
+        # incomplete stream (slow host cut it): try once more, then give up honestly
+        print("hq incomplete: got", os.path.getsize(v["file"]), "of", want, flush=True)
+        try:
+            os.remove(v["file"])
+        except OSError:
+            pass
+        v = youtube_via_worker(url, "vhq", progress_cb, timeout=600)
+    if v.get("ok") and want and os.path.getsize(v["file"]) < want * 0.98:
+        try:
+            os.remove(v["file"])
+        except OSError:
+            pass
+        return {"ok": False, "err": f"incomplete {os.path.getsize(v['file']) if os.path.exists(v['file']) else 0}/{want}"}
     if not v.get("ok"):
         return {"ok": False, "err": v.get("err")}
     # audio source: the progressive 360p file (fast, one call, already contains audio)
