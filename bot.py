@@ -783,7 +783,7 @@ def handle_job(job):
                 kb = None
                 if is_youtube(url) and mode == "video" and len("hq|" + url) <= 64:
                     kb = json.dumps({"inline_keyboard": [[
-                        {"text": "⬆️ جودة أعلى (720p)", "callback_data": "hq|" + url}]]})
+                        {"text": "⬆️ جودة أعلى", "callback_data": "hq|" + url}]]})
                 r = api_upload("sendVideo", "video", f, chat_id=chat_id,
                                reply_to_message_id=msg_id, supports_streaming="true",
                                **({"reply_markup": kb} if kb else {}))
@@ -961,7 +961,7 @@ def handle_update(u):
         if mode == "hq":
             api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
             api("editMessageReplyMarkup", chat_id=chat_id, message_id=msg_id)
-            reply(chat_id, "بدأت أجيب الجودة الأعلى (720p) — بتاخد نص دقيقة تقريباً. الفيديو الجديد هيوصلك لوحده.", msg_id)
+            reply(chat_id, "بدأت أجيب الجودة الأعلى — بتاخد نص دقيقة تقريباً. الفيديو الجديد هيوصلك لوحده.", msg_id)
             threading.Thread(target=hq_job, args=(url, chat_id, msg_id), daemon=True).start()
             return
         api("answerCallbackQuery", callback_query_id=cq["id"], text="بدأت ✅")
