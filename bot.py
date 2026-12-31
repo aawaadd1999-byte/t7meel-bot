@@ -310,18 +310,36 @@ def youtube_via_clipto(url, mode, progress_cb=None):
 def youtube_via_worker(url, mode, progress_cb=None, timeout=900):
     """Download YouTube through our Cloudflare Worker, which reaches the API from its own IP."""
     want = mode if mode in ("audio", "audio_low", "vhq") else "video"
-    try:
-        r = requests.post(YT_WORKER, json={"url": url, "mode": want}, timeout=(20, 120), stream=True)
-    except Exception as e:
-        return {"ok": False, "file": None, "err": f"worker: {e}"[:200]}
-    if r.status_code != 200:
-        return {"ok": False, "file": None, "err": f"worker {r.status_code}"}
-    ctype = (r.headers.get("content-type") or "").lower()
-    if "application/json" in ctype:
+    # clipto (behind the worker) fails intermittently: "Server error" or "media 403"
+    # on roughly a third of calls for some videos. Retry here so a transient upstream
+    # hiccup never reaches the user as a failed download.
+    r = None
+    last = "worker failed"
+    for attempt in range(4):
         try:
-            return {"ok": False, "file": None, "err": str(r.json())[:200]}
-        except Exception:
-            return {"ok": False, "file": None, "err": "worker json error"}
+            r = requests.post(YT_WORKER, json={"url": url, "mode": want}, timeout=(20, 120), stream=True)
+        except Exception as e:
+            last = f"worker: {e}"[:200]
+            r = None
+        else:
+            if r.status_code != 200:
+                last = f"worker {r.status_code}"
+                r = None
+            else:
+                if "application/json" in (r.headers.get("content-type") or "").lower():
+                    try:
+                        last = str(r.json())[:200]
+                    except Exception:
+                        last = "worker json error"
+                    r = None
+                else:
+                    break
+        if attempt < 3:
+            print(f"worker {want} retry {attempt + 1}: {last}", flush=True)
+            time.sleep(1)
+    if r is None:
+        return {"ok": False, "file": None, "err": last}
+    ctype = (r.headers.get("content-type") or "").lower()
     deadline = time.time() + (240 if want == "video" else 420)
     try:
         expected = int(r.headers.get("x-size") or 0)
@@ -810,6 +828,9 @@ def handle_job(job):
             pass
         if not sent:
             reply(chat_id, "مقدرتش أطلع ملف من اللينك ده.", msg_id)
+    except Exception as e:
+        _err = f"{type(e).__name__}: {e}"
+        raise
     finally:
         try:
             if not sent:
