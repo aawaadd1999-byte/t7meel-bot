@@ -569,7 +569,7 @@ IG_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 
 def _ig_code(url):
-    m = re.search(r"instagram\.com/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", url)
+    m = re.search(r"instagram\.com/(?:[A-Za-z0-9_.]+/)?(?:reel|reels|p|tv|share/reel)/([A-Za-z0-9_-]+)", url)
     return m.group(1) if m else ""
 
 
@@ -931,7 +931,12 @@ def handle_job(job):
         except Exception:
             pass
         if not sent:
-            reply(chat_id, "مقدرتش أطلع ملف من اللينك ده.", msg_id)
+            if is_instagram(url):
+                reply(chat_id,
+                      "إنستجرام مش بيرد على السيرفر من غير تسجيل دخول.\n"
+                      "اللينكات العامة (ريلز وبوستات) هي اللي بتشتغل، ولو الحساب خاص مش هينفع.", msg_id)
+            else:
+                reply(chat_id, "مقدرتش أطلع ملف من اللينك ده.", msg_id)
     except Exception as e:
         _err = f"{type(e).__name__}: {e}"
         raise
